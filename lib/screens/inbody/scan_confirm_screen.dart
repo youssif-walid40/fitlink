@@ -92,7 +92,9 @@ class _ScanConfirmScreenState extends State<ScanConfirmScreen> {
       if (!mounted) return;
       final router = GoRouter.of(context);
       router.go('/home?tab=inbody');
-      router.push('/scan/${user.uid}/$scanId');
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        router.push('/scan/${user.uid}/$scanId');
+      });
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _stage = null);

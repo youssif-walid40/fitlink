@@ -34,10 +34,39 @@ final rootNavigatorKey = GlobalKey<NavigatorState>();
 ///   * not signed in            -> /login
 ///   * signed in, profile loading -> /splash
 ///   * role-restricted prefixes -> /home if the role does not match
+/// 
+/// 
+class _RouterRefresh extends ChangeNotifier {
+  _RouterRefresh(this._session) {
+    _lastKey = _key();
+    _session.addListener(_onSession);
+  }
+  final SessionProvider _session;
+  late String _lastKey;
+
+  String _key() =>
+      '${_session.initializing}|${_session.isSignedIn}|${_session.user?.uid}|${_session.user?.role}';
+
+  void _onSession() {
+    final next = _key();
+    if (next != _lastKey) {
+      _lastKey = next;
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_onSession);
+    super.dispose();
+  }
+}
+
+
 GoRouter buildRouter(SessionProvider session) => GoRouter(
       navigatorKey: rootNavigatorKey,
       initialLocation: '/splash',
-      refreshListenable: session,
+      refreshListenable: _RouterRefresh(session),
       redirect: (context, state) {
         final loc = state.matchedLocation;
         final onAuthPage = loc == '/login' || loc == '/register';
@@ -108,7 +137,9 @@ GoRouter buildRouter(SessionProvider session) => GoRouter(
         GoRoute(
           path: '/inbody/confirm',
           redirect: (_, s) => s.extra is ScanDraft ? null : '/inbody/new',
-          builder: (_, s) => ScanConfirmScreen(draft: s.extra! as ScanDraft),
+          builder: (_, s) => s.extra is ScanDraft
+              ? ScanConfirmScreen(draft: s.extra! as ScanDraft)
+              : const SizedBox.shrink(),
         ),
         GoRoute(path: '/inbody/progress', builder: (_, __) => const ProgressScreen()),
         GoRoute(
