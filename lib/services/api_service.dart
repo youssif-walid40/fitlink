@@ -136,6 +136,8 @@ class ApiService {
     return DateTime.tryParse('${data['premiumUntil'] ?? ''}');
   }
 
+  Future<void> cancelPremium() => _post('/premium/cancel', {});
+
   Future<void> sponsorGym(String gymId, int days) => _post('/gyms/sponsor', {'gymId': gymId, 'days': days});
 
   Future<void> submitReview({required String coachingId, required int rating, required String comment}) =>

@@ -32,6 +32,7 @@ class AppUser {
   final String? gymTier;
   final bool isPremium;
   final DateTime? premiumUntil;
+  final String? premiumPlan; // monthly | yearly
   final int scansUsed;
   final int progressUsed;
   final DateTime? createdAt;
@@ -49,6 +50,7 @@ class AppUser {
     this.gymTier,
     this.isPremium = false,
     this.premiumUntil,
+    this.premiumPlan,
     this.scansUsed = 0,
     this.progressUsed = 0,
     this.createdAt,
@@ -82,6 +84,7 @@ class AppUser {
       gymTier: d['gymTier'],
       isPremium: d['isPremium'] == true,
       premiumUntil: asDate(d['premiumUntil']),
+      premiumPlan: d['premiumPlan'],
       scansUsed: asInt(usage['scans']),
       progressUsed: asInt(usage['progress']),
       createdAt: asDate(d['createdAt']),

@@ -67,7 +67,10 @@ class ProfileScreen extends StatelessWidget {
                   child: _Row(
                     icon: Icons.workspace_premium,
                     label: 'Premium',
-                    value: user.premiumUntil == null ? 'Active' : 'Until ${DateFormat.yMMMd().format(user.premiumUntil!)}',
+                    value: user.premiumUntil == null
+                        ? 'Active · Manage plan'
+                        : 'Until ${DateFormat.yMMMd().format(user.premiumUntil!)} · Manage',
+                    onTap: () => context.push('/premium'),
                   ),
                 )
               : DarkCard(

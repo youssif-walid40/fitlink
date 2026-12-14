@@ -41,6 +41,32 @@ router.post(
   }),
 );
 
+// POST /premium/cancel
+router.post(
+  '/premium/cancel',
+  route(async (req, res) => {
+    const ref = db.doc(`users/${req.uid}`);
+    await db.runTransaction(async (tx) => {
+      const u = (await tx.get(ref)).data();
+      if (!u?.isPremium) throw new HttpError(409, 'You do not have an active Premium subscription.');
+      tx.update(ref, {
+        isPremium: false,
+        premiumUntil: FieldValue.delete(),
+        premiumPlan: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.set(db.collection('payments').doc(), {
+        uid: req.uid,
+        kind: 'premium_cancel',
+        previousPlan: u.premiumPlan ?? null,
+        simulated: true,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+    res.json({ ok: true });
+  }),
+);
+
 // POST /gyms/sponsor { gymId, days }
 router.post(
   '/gyms/sponsor',

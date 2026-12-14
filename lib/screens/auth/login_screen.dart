@@ -73,7 +73,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 key: _form,
                 child: AutofillGroup(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    const Align(alignment: Alignment.centerLeft, child: FitLinkLogo(dark: false)),
+                    const Center(child: FitLinkLogo(height: 100)),
                     const SizedBox(height: 32),
                     Text('Welcome back', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
                     const SizedBox(height: 6),

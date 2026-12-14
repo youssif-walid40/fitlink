@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/constants.dart';
 import '../../core/live_data.dart';
@@ -43,6 +44,30 @@ class _PremiumScreenState extends State<PremiumScreen> {
     }
   }
 
+  Future<void> _cancel() async {
+    final ok = await confirm(
+      context,
+      title: 'Unsubscribe from Premium?',
+      message: 'You will immediately return to the free plan '
+          '(${AppConfig.freeScanQuota} free InBody analyses and ${AppConfig.freeProgressQuota} free progress report). '
+          'You can subscribe again anytime.',
+      ok: 'Unsubscribe',
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await context.read<ApiService>().cancelPremium();
+      if (!mounted) return;
+      showSnack(context, 'You have unsubscribed from FitLink Premium.');
+      goBack(context);
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = context.watch<SessionProvider>().user!;
@@ -68,8 +93,34 @@ class _PremiumScreenState extends State<PremiumScreen> {
         ])
           ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.check_circle, color: AppColors.success), title: Text(f)),
         const SizedBox(height: 8),
-        if (user.isPremium)
-          const AppCard(child: Text('You already have Premium. Thank you for supporting FitLink!'))
+        if (user.isPremium) ...[
+          AppCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(
+                'Active plan: ${AppConfig.premiumPlans[user.premiumPlan]?.label ?? 'Premium'}',
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                user.premiumUntil == null
+                    ? 'Thank you for supporting FitLink!'
+                    : 'Valid until ${DateFormat.yMMMd().format(user.premiumUntil!)}',
+                style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.danger,
+              side: const BorderSide(color: AppColors.danger),
+            ),
+            onPressed: _busy ? null : _cancel,
+            child: _busy
+                ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2.4))
+                : const Text('Unsubscribe from Premium'),
+          ),
+        ]
         else ...[
           for (final e in AppConfig.premiumPlans.entries) ...[
             AppCard(

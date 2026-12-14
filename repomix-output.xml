@@ -54,8 +54,20 @@ android/
         res/
           drawable/
             launch_background.xml
+          drawable-hdpi/
+            ic_launcher_foreground.png
+          drawable-mdpi/
+            ic_launcher_foreground.png
           drawable-v21/
             launch_background.xml
+          drawable-xhdpi/
+            ic_launcher_foreground.png
+          drawable-xxhdpi/
+            ic_launcher_foreground.png
+          drawable-xxxhdpi/
+            ic_launcher_foreground.png
+          mipmap-anydpi-v26/
+            ic_launcher.xml
           mipmap-hdpi/
             ic_launcher.png
           mipmap-mdpi/
@@ -67,6 +79,7 @@ android/
           mipmap-xxxhdpi/
             ic_launcher.png
           values/
+            colors.xml
             styles.xml
           values-night/
             styles.xml
@@ -81,6 +94,10 @@ android/
   build.gradle.kts
   gradle.properties
   settings.gradle.kts
+assets/
+  images/
+    fitlink_logo_dark.png
+    fitlink_logo_light.png
 backend/
   scripts/
     seed.js
@@ -210,6 +227,25 @@ TECHNICAL_REPORT.md
 
 <files>
 This section contains the contents of the repository's files.
+
+<file path="android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml">
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/ic_launcher_background"/>
+  <foreground>
+      <inset
+          android:drawable="@drawable/ic_launcher_foreground"
+          android:inset="16%" />
+  </foreground>
+</adaptive-icon>
+</file>
+
+<file path="android/app/src/main/res/values/colors.xml">
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0E0E0E</color>
+</resources>
+</file>
 
 <file path="android/app/src/debug/AndroidManifest.xml">
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -1502,6 +1538,32 @@ router.post(
   }),
 );
 
+// POST /premium/cancel
+router.post(
+  '/premium/cancel',
+  route(async (req, res) => {
+    const ref = db.doc(`users/${req.uid}`);
+    await db.runTransaction(async (tx) => {
+      const u = (await tx.get(ref)).data();
+      if (!u?.isPremium) throw new HttpError(409, 'You do not have an active Premium subscription.');
+      tx.update(ref, {
+        isPremium: false,
+        premiumUntil: FieldValue.delete(),
+        premiumPlan: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.set(db.collection('payments').doc(), {
+        uid: req.uid,
+        kind: 'premium_cancel',
+        previousPlan: u.premiumPlan ?? null,
+        simulated: true,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+    res.json({ ok: true });
+  }),
+);
+
 // POST /gyms/sponsor { gymId, days }
 router.post(
   '/gyms/sponsor',
@@ -2688,6 +2750,7 @@ class AppUser {
   final String? gymTier;
   final bool isPremium;
   final DateTime? premiumUntil;
+  final String? premiumPlan; // monthly | yearly
   final int scansUsed;
   final int progressUsed;
   final DateTime? createdAt;
@@ -2705,6 +2768,7 @@ class AppUser {
     this.gymTier,
     this.isPremium = false,
     this.premiumUntil,
+    this.premiumPlan,
     this.scansUsed = 0,
     this.progressUsed = 0,
     this.createdAt,
@@ -2738,6 +2802,7 @@ class AppUser {
       gymTier: d['gymTier'],
       isPremium: d['isPremium'] == true,
       premiumUntil: asDate(d['premiumUntil']),
+      premiumPlan: d['premiumPlan'],
       scansUsed: asInt(usage['scans']),
       progressUsed: asInt(usage['progress']),
       createdAt: asDate(d['createdAt']),
@@ -4642,7 +4707,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 key: _form,
                 child: AutofillGroup(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    const Align(alignment: Alignment.centerLeft, child: FitLinkLogo(dark: false)),
+                    const Center(child: FitLinkLogo(height: 100)),
                     const SizedBox(height: 32),
                     Text('Welcome back', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
                     const SizedBox(height: 6),
@@ -4918,7 +4983,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/live_data.dart';
-import '../../core/theme.dart';
+// import '../../core/theme.dart';
 import '../../providers/session_provider.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -4949,13 +5014,18 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   Widget build(BuildContext context) {
     final session = context.watch<SessionProvider>();
+    final scheme = Theme.of(context).colorScheme;
+
     return Scaffold(
-      backgroundColor: AppColors.ink,
       body: Center(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const FitLinkLogo(size: 40),
+          const FitLinkLogo(height: 110),
           const SizedBox(height: 28),
-          const SizedBox(width: 26, height: 26, child: CircularProgressIndicator(color: AppColors.lime, strokeWidth: 2.5)),
+          SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(color: scheme.primary, strokeWidth: 2.5),
+          ),
           if (session.profileError != null || _slow) ...[
             const SizedBox(height: 24),
             Padding(
@@ -4965,13 +5035,13 @@ class _SplashScreenState extends State<SplashScreen> {
                     ? friendlyError(session.profileError)
                     : 'Still loading your profile…',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70),
+                style: TextStyle(color: scheme.onSurfaceVariant),
               ),
             ),
             if (session.isSignedIn)
               TextButton(
                 onPressed: () => session.signOut(),
-                child: const Text('Sign out', style: TextStyle(color: AppColors.lime)),
+                child: const Text('Sign out'),
               ),
           ],
         ]),
@@ -4981,28 +5051,21 @@ class _SplashScreenState extends State<SplashScreen> {
 }
 
 class FitLinkLogo extends StatelessWidget {
-  const FitLinkLogo({super.key, this.size = 32, this.dark = true});
-  final double size;
-  final bool dark;
+  const FitLinkLogo({super.key, this.height = 80, this.isDark});
+  final double height;
+  final bool? isDark;
 
   @override
-  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
-        Container(
-          padding: EdgeInsets.all(size * 0.22),
-          decoration: BoxDecoration(color: AppColors.lime, borderRadius: BorderRadius.circular(size * 0.3)),
-          child: Icon(Icons.fitness_center_rounded, color: AppColors.ink, size: size * 0.8),
-        ),
-        SizedBox(width: size * 0.35),
-        Text(
-          'FitLink',
-          style: TextStyle(
-            fontSize: size,
-            fontWeight: FontWeight.w800,
-            color: dark ? Colors.white : AppColors.ink,
-            letterSpacing: -0.5,
-          ),
-        ),
-      ]);
+  Widget build(BuildContext context) {
+    final dark = isDark ?? Theme.of(context).brightness == Brightness.dark;
+    return Image.asset(
+      dark
+          ? 'assets/images/fitlink_logo_dark.png'
+          : 'assets/images/fitlink_logo_light.png',
+      height: height,
+      fit: BoxFit.contain,
+    );
+  }
 }
 </file>
 
@@ -9112,6 +9175,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 <file path="lib/screens/profile/premium_screen.dart">
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/constants.dart';
 import '../../core/live_data.dart';
@@ -9155,6 +9219,30 @@ class _PremiumScreenState extends State<PremiumScreen> {
     }
   }
 
+  Future<void> _cancel() async {
+    final ok = await confirm(
+      context,
+      title: 'Unsubscribe from Premium?',
+      message: 'You will immediately return to the free plan '
+          '(${AppConfig.freeScanQuota} free InBody analyses and ${AppConfig.freeProgressQuota} free progress report). '
+          'You can subscribe again anytime.',
+      ok: 'Unsubscribe',
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await context.read<ApiService>().cancelPremium();
+      if (!mounted) return;
+      showSnack(context, 'You have unsubscribed from FitLink Premium.');
+      goBack(context);
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = context.watch<SessionProvider>().user!;
@@ -9180,8 +9268,34 @@ class _PremiumScreenState extends State<PremiumScreen> {
         ])
           ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.check_circle, color: AppColors.success), title: Text(f)),
         const SizedBox(height: 8),
-        if (user.isPremium)
-          const AppCard(child: Text('You already have Premium. Thank you for supporting FitLink!'))
+        if (user.isPremium) ...[
+          AppCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(
+                'Active plan: ${AppConfig.premiumPlans[user.premiumPlan]?.label ?? 'Premium'}',
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                user.premiumUntil == null
+                    ? 'Thank you for supporting FitLink!'
+                    : 'Valid until ${DateFormat.yMMMd().format(user.premiumUntil!)}',
+                style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.danger,
+              side: const BorderSide(color: AppColors.danger),
+            ),
+            onPressed: _busy ? null : _cancel,
+            child: _busy
+                ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2.4))
+                : const Text('Unsubscribe from Premium'),
+          ),
+        ]
         else ...[
           for (final e in AppConfig.premiumPlans.entries) ...[
             AppCard(
@@ -9345,7 +9459,10 @@ class ProfileScreen extends StatelessWidget {
                   child: _Row(
                     icon: Icons.workspace_premium,
                     label: 'Premium',
-                    value: user.premiumUntil == null ? 'Active' : 'Until ${DateFormat.yMMMd().format(user.premiumUntil!)}',
+                    value: user.premiumUntil == null
+                        ? 'Active · Manage plan'
+                        : 'Until ${DateFormat.yMMMd().format(user.premiumUntil!)} · Manage',
+                    onTap: () => context.push('/premium'),
                   ),
                 )
               : DarkCard(
@@ -10421,6 +10538,8 @@ class ApiService {
     final data = await _post('/premium/activate', {'plan': plan});
     return DateTime.tryParse('${data['premiumUntil'] ?? ''}');
   }
+
+  Future<void> cancelPremium() => _post('/premium/cancel', {});
 
   Future<void> sponsorGym(String gymId, int days) => _post('/gyms/sponsor', {'gymId': gymId, 'days': days});
 
@@ -11718,9 +11837,19 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/images/fitlink_logo_dark.png"
+  adaptive_icon_background: "#0E0E0E"
+  adaptive_icon_foreground: "assets/images/fitlink_logo_dark.png"
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/images/
 </file>
 
 <file path="README.md">
