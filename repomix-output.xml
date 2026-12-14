@@ -124,6 +124,7 @@ lib/
   core/
     widgets/
       common.dart
+      payment_sheet.dart
     constants.dart
     live_data.dart
     router.dart
@@ -228,25 +229,6 @@ TECHNICAL_REPORT.md
 <files>
 This section contains the contents of the repository's files.
 
-<file path="android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml">
-<?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-  <background android:drawable="@color/ic_launcher_background"/>
-  <foreground>
-      <inset
-          android:drawable="@drawable/ic_launcher_foreground"
-          android:inset="16%" />
-  </foreground>
-</adaptive-icon>
-</file>
-
-<file path="android/app/src/main/res/values/colors.xml">
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="ic_launcher_background">#0E0E0E</color>
-</resources>
-</file>
-
 <file path="android/app/src/debug/AndroidManifest.xml">
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The INTERNET permission is required for development. Specifically,
@@ -293,6 +275,25 @@ class MainActivity : FlutterActivity()
             android:src="@mipmap/launch_image" />
     </item> -->
 </layer-list>
+</file>
+
+<file path="android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml">
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/ic_launcher_background"/>
+  <foreground>
+      <inset
+          android:drawable="@drawable/ic_launcher_foreground"
+          android:inset="16%" />
+  </foreground>
+</adaptive-icon>
+</file>
+
+<file path="android/app/src/main/res/values/colors.xml">
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0E0E0E</color>
+</resources>
 </file>
 
 <file path="android/app/src/main/res/values/styles.xml">
@@ -1494,164 +1495,6 @@ router.post(
 export default router;
 </file>
 
-<file path="backend/src/routes/writes.js">
-import { Router } from 'express';
-
-import { db, FieldValue, Timestamp } from '../lib/firebase.js';
-import { HttpError, route } from '../lib/http.js';
-import { sendToUser } from './notify.js';
-
-/**
- * Sensitive writes the app is not allowed to make directly (locked by
- * firestore.rules): premium upgrades, sponsored placement and verified reviews.
- */
-const router = Router();
-
-const PLANS = { monthly: { days: 30, price: 99 }, yearly: { days: 365, price: 899 } };
-const SPONSOR = { 7: 500, 30: 1500 };
-const addDays = (d, n) => new Date(d.getTime() + n * 24 * 60 * 60 * 1000);
-
-// POST /premium/activate { plan }
-router.post(
-  '/premium/activate',
-  route(async (req, res) => {
-    const plan = PLANS[req.body?.plan];
-    if (!plan) throw new HttpError(400, 'Unknown plan.');
-    const ref = db.doc(`users/${req.uid}`);
-    const premiumUntil = await db.runTransaction(async (tx) => {
-      const u = (await tx.get(ref)).data();
-      const current = u?.premiumUntil?.toDate?.();
-      const start = current && current > new Date() ? current : new Date();
-      const until = addDays(start, plan.days);
-      tx.update(ref, { isPremium: true, premiumUntil: Timestamp.fromDate(until), premiumPlan: req.body.plan });
-      tx.set(db.collection('payments').doc(), {
-        uid: req.uid,
-        kind: 'premium',
-        plan: req.body.plan,
-        amountEgp: plan.price,
-        simulated: true,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return until;
-    });
-    res.json({ ok: true, premiumUntil: premiumUntil.toISOString() });
-  }),
-);
-
-// POST /premium/cancel
-router.post(
-  '/premium/cancel',
-  route(async (req, res) => {
-    const ref = db.doc(`users/${req.uid}`);
-    await db.runTransaction(async (tx) => {
-      const u = (await tx.get(ref)).data();
-      if (!u?.isPremium) throw new HttpError(409, 'You do not have an active Premium subscription.');
-      tx.update(ref, {
-        isPremium: false,
-        premiumUntil: FieldValue.delete(),
-        premiumPlan: FieldValue.delete(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(db.collection('payments').doc(), {
-        uid: req.uid,
-        kind: 'premium_cancel',
-        previousPlan: u.premiumPlan ?? null,
-        simulated: true,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    });
-    res.json({ ok: true });
-  }),
-);
-
-// POST /gyms/sponsor { gymId, days }
-router.post(
-  '/gyms/sponsor',
-  route(async (req, res) => {
-    const { gymId, days } = req.body || {};
-    const price = SPONSOR[days];
-    if (!price || typeof gymId !== 'string' || gymId.includes('/')) throw new HttpError(400, 'Invalid sponsorship request.');
-    const ref = db.doc(`gyms/${gymId}`);
-    const until = await db.runTransaction(async (tx) => {
-      const g = (await tx.get(ref)).data();
-      if (!g) throw new HttpError(404, 'Gym not found.');
-      if (g.ownerId !== req.uid) throw new HttpError(403, 'Only the gym owner can sponsor this listing.');
-      if (!g.verified) throw new HttpError(409, 'Your gym must be verified before it can be sponsored.');
-      const current = g.sponsoredUntil?.toDate?.();
-      const start = current && current > new Date() ? current : new Date();
-      const end = addDays(start, days);
-      tx.update(ref, { sponsored: true, sponsoredUntil: Timestamp.fromDate(end) });
-      tx.set(db.collection('payments').doc(), {
-        uid: req.uid,
-        kind: 'sponsor',
-        gymId,
-        days,
-        amountEgp: price,
-        simulated: true,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return end;
-    });
-    res.json({ ok: true, sponsoredUntil: until.toISOString() });
-  }),
-);
-
-// POST /reviews { coachingId, rating, comment }
-router.post(
-  '/reviews',
-  route(async (req, res) => {
-    const { coachingId, rating, comment } = req.body || {};
-    if (typeof coachingId !== 'string' || coachingId.includes('/')) throw new HttpError(400, 'Invalid coaching.');
-    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new HttpError(400, 'Rating must be 1–5.');
-    if (typeof comment !== 'string' || comment.trim().length < 10 || comment.length > 600) {
-      throw new HttpError(400, 'Comment must be 10–600 characters.');
-    }
-
-    const cRef = db.doc(`coachings/${coachingId}`);
-    const ptId = await db.runTransaction(async (tx) => {
-      const c = (await tx.get(cRef)).data();
-      if (!c) throw new HttpError(404, 'Coaching not found.');
-      if (c.memberId !== req.uid) throw new HttpError(403, 'Only the client can review this coaching.');
-      if (c.status !== 'completed') throw new HttpError(409, 'You can review only after the coaching is completed.');
-      if (c.reviewed) throw new HttpError(409, 'You already reviewed this coaching.');
-
-      const ptRef = db.doc(`pts/${c.ptId}`);
-      const pt = (await tx.get(ptRef)).data() || {};
-      const count = pt.reviewCount || 0;
-      const avg = pt.rating || 0;
-      const newCount = count + 1;
-      const newAvg = Math.round(((avg * count + rating) / newCount) * 100) / 100;
-
-      tx.set(ptRef.collection('reviews').doc(coachingId), {
-        memberId: req.uid,
-        memberName: c.memberName,
-        rating,
-        comment: comment.trim(),
-        coachingId,
-        verified: true,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.update(ptRef, { rating: newAvg, reviewCount: newCount });
-      tx.update(cRef, {
-        reviewed: true,
-        updatedAt: FieldValue.serverTimestamp(),
-        events: FieldValue.arrayUnion({ status: 'reviewed', by: req.uid, note: `${rating}★`, at: Timestamp.now() }),
-      });
-      return c.ptId;
-    });
-
-    sendToUser(ptId, {
-      title: 'New review ⭐',
-      body: `${req.profile.name} rated you ${rating}/5.`,
-      data: { type: 'review', route: `/trainers/${ptId}` },
-    }).catch((e) => console.warn('review push failed', e.message));
-    res.json({ ok: true });
-  }),
-);
-
-export default router;
-</file>
-
 <file path="backend/src/index.js">
 import 'dotenv/config';
 
@@ -2273,6 +2116,101 @@ String fmtNum(double v, {int digits = 1}) =>
     v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(digits);
 </file>
 
+<file path="lib/core/widgets/payment_sheet.dart">
+import 'package:flutter/material.dart';
+import 'common.dart';
+
+/// Opens the simulated card checkout sheet. Returns `true` if paid, `false` if dismissed.
+Future<bool> showPaymentCheckout(
+  BuildContext context, {
+  required String title,
+  required int price,
+}) async {
+  final paid = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => _PaymentCheckoutSheet(title: title, price: price),
+  );
+  return paid == true;
+}
+
+class _PaymentCheckoutSheet extends StatefulWidget {
+  const _PaymentCheckoutSheet({required this.title, required this.price});
+  final String title;
+  final int price;
+
+  @override
+  State<_PaymentCheckoutSheet> createState() => _PaymentCheckoutSheetState();
+}
+
+class _PaymentCheckoutSheetState extends State<_PaymentCheckoutSheet> {
+  final _form = GlobalKey<FormState>();
+  bool _processing = false;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          0,
+          20,
+          MediaQuery.viewInsetsOf(context).bottom + 20,
+        ),
+        child: Form(
+          key: _form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Pay ${egp(widget.price)}',
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+              Text('${widget.title} · simulated checkout'),
+              const SizedBox(height: 16),
+              TextFormField(
+                initialValue: '4242 4242 4242 4242',
+                decoration: const InputDecoration(labelText: 'Card number (test)'),
+                keyboardType: TextInputType.number,
+                validator: (v) =>
+                    (v ?? '').replaceAll(' ', '').length == 16 ? null : 'Enter 16 digits',
+              ),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(
+                  child: TextFormField(
+                    initialValue: '12/30',
+                    decoration: const InputDecoration(labelText: 'MM/YY'),
+                    validator: (v) =>
+                        RegExp(r'^\d{2}/\d{2}$').hasMatch(v ?? '') ? null : 'MM/YY',
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextFormField(
+                    initialValue: '123',
+                    decoration: const InputDecoration(labelText: 'CVC'),
+                    validator: (v) =>
+                        RegExp(r'^\d{3}$').hasMatch(v ?? '') ? null : '3 digits',
+                  ),
+                ),
+              ]),
+              const SizedBox(height: 16),
+              BusyButton(
+                label: 'Pay now',
+                busy: _processing,
+                onPressed: () async {
+                  if (!_form.currentState!.validate()) return;
+                  setState(() => _processing = true);
+                  await Future.delayed(const Duration(milliseconds: 1200));
+                  if (context.mounted) Navigator.pop(context, true);
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+}
+</file>
+
 <file path="lib/core/live_data.dart">
 import 'dart:async';
 
@@ -2711,102 +2649,6 @@ class ProgressCalculator {
     if (trend == Trend.flat) return Assessment.stable;
     final up = trend == Trend.up;
     return (up && preferred > 0) || (!up && preferred < 0) ? Assessment.improved : Assessment.worsened;
-  }
-}
-</file>
-
-<file path="lib/models/app_user.dart">
-import 'package:cloud_firestore/cloud_firestore.dart';
-
-import 'parse.dart';
-
-enum UserRole { member, pt, owner, admin }
-
-extension UserRoleX on UserRole {
-  String get label => switch (this) {
-        UserRole.member => 'Member',
-        UserRole.pt => 'Personal trainer',
-        UserRole.owner => 'Gym owner',
-        UserRole.admin => 'Admin',
-      };
-
-  static UserRole parse(String? s) =>
-      UserRole.values.firstWhere((r) => r.name == s, orElse: () => UserRole.member);
-}
-
-/// The private profile stored at users/{uid}. Only the owner (and the backend)
-/// can read or write it. Fields like role, isPremium and aiUsage are locked by
-/// security rules and only changed by the backend.
-class AppUser {
-  final String uid;
-  final String name;
-  final String email;
-  final UserRole role;
-  final String? photoUrl;
-  final String? phone;
-  final String goal; // fat_loss | muscle_gain | maintenance
-  final String? gymId;
-  final String? gymName;
-  final String? gymTier;
-  final bool isPremium;
-  final DateTime? premiumUntil;
-  final String? premiumPlan; // monthly | yearly
-  final int scansUsed;
-  final int progressUsed;
-  final DateTime? createdAt;
-
-  const AppUser({
-    required this.uid,
-    required this.name,
-    required this.email,
-    required this.role,
-    this.photoUrl,
-    this.phone,
-    this.goal = 'fat_loss',
-    this.gymId,
-    this.gymName,
-    this.gymTier,
-    this.isPremium = false,
-    this.premiumUntil,
-    this.premiumPlan,
-    this.scansUsed = 0,
-    this.progressUsed = 0,
-    this.createdAt,
-  });
-
-  bool get isMember => role == UserRole.member;
-  bool get isPt => role == UserRole.pt;
-  bool get isOwner => role == UserRole.owner;
-  bool get isAdmin => role == UserRole.admin;
-
-  String get initials {
-    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
-    if (parts.isEmpty) return '?';
-    if (parts.length == 1) return parts.first[0].toUpperCase();
-    return (parts.first[0] + parts.last[0]).toUpperCase();
-  }
-
-  factory AppUser.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
-    final d = doc.data() ?? {};
-    final usage = asMap(d['aiUsage']);
-    return AppUser(
-      uid: doc.id,
-      name: d['name'] ?? '',
-      email: d['email'] ?? '',
-      role: UserRoleX.parse(d['role']),
-      photoUrl: d['photoUrl'],
-      phone: d['phone'],
-      goal: d['goal'] ?? 'fat_loss',
-      gymId: d['gymId'],
-      gymName: d['gymName'],
-      gymTier: d['gymTier'],
-      isPremium: d['isPremium'] == true,
-      premiumUntil: asDate(d['premiumUntil']),
-      premiumPlan: d['premiumPlan'],
-      scansUsed: asInt(usage['scans']),
-      progressUsed: asInt(usage['progress']),
-      createdAt: asDate(d['createdAt']),
-    );
   }
 }
 </file>
@@ -4631,140 +4473,6 @@ class _QueueState<T> extends State<_Queue<T>> with AutomaticKeepAliveClientMixin
 }
 </file>
 
-<file path="lib/screens/auth/login_screen.dart">
-import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
-import 'package:provider/provider.dart';
-
-import '../../core/live_data.dart';
-import '../../core/validators.dart';
-import '../../core/widgets/common.dart';
-import '../../services/auth_service.dart';
-import 'splash_screen.dart';
-
-class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
-
-  @override
-  State<LoginScreen> createState() => _LoginScreenState();
-}
-
-class _LoginScreenState extends State<LoginScreen> {
-  final _form = GlobalKey<FormState>();
-  final _email = TextEditingController();
-  final _password = TextEditingController();
-  bool _busy = false;
-  bool _obscure = true;
-  String? _error;
-
-  @override
-  void dispose() {
-    _email.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    if (!_form.currentState!.validate()) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await context.read<AuthService>().login(_email.text, _password.text);
-      // The router redirects automatically once the session updates.
-    } catch (e) {
-      if (mounted) setState(() => _error = friendlyError(e));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _forgot() async {
-    final err = Validators.email(_email.text);
-    if (err != null) {
-      showSnack(context, 'Enter your email above first', error: true);
-      return;
-    }
-    try {
-      await context.read<AuthService>().sendPasswordReset(_email.text);
-      if (mounted) showSnack(context, 'Password reset email sent');
-    } catch (e) {
-      if (mounted) showSnack(context, friendlyError(e), error: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Form(
-                key: _form,
-                child: AutofillGroup(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    const Center(child: FitLinkLogo(height: 100)),
-                    const SizedBox(height: 32),
-                    Text('Welcome back', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 6),
-                    Text('Find gyms, hire coaches and understand your InBody results.',
-                        style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                    const SizedBox(height: 28),
-                    TextFormField(
-                      controller: _email,
-                      keyboardType: TextInputType.emailAddress,
-                      autofillHints: const [AutofillHints.email],
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(labelText: 'Email', prefixIcon: Icon(Icons.mail_outline)),
-                      validator: Validators.email,
-                    ),
-                    const SizedBox(height: 14),
-                    TextFormField(
-                      controller: _password,
-                      obscureText: _obscure,
-                      autofillHints: const [AutofillHints.password],
-                      onFieldSubmitted: (_) => _submit(),
-                      decoration: InputDecoration(
-                        labelText: 'Password',
-                        prefixIcon: const Icon(Icons.lock_outline),
-                        suffixIcon: IconButton(
-                          icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                          onPressed: () => setState(() => _obscure = !_obscure),
-                        ),
-                      ),
-                      validator: (v) => (v == null || v.isEmpty) ? 'Password is required' : null,
-                    ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(onPressed: _forgot, child: const Text('Forgot password?')),
-                    ),
-                    if (_error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                      ),
-                    BusyButton(label: 'Log in', onPressed: _submit, busy: _busy),
-                    const SizedBox(height: 16),
-                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      const Text('New to FitLink?'),
-                      TextButton(onPressed: () => context.go('/register'), child: const Text('Create an account')),
-                    ]),
-                  ]),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-</file>
-
 <file path="lib/screens/auth/register_screen.dart">
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -4976,99 +4684,6 @@ class _RoleCard extends StatelessWidget {
 }
 </file>
 
-<file path="lib/screens/auth/splash_screen.dart">
-import 'dart:async';
-
-import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-
-import '../../core/live_data.dart';
-// import '../../core/theme.dart';
-import '../../providers/session_provider.dart';
-
-class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key});
-
-  @override
-  State<SplashScreen> createState() => _SplashScreenState();
-}
-
-class _SplashScreenState extends State<SplashScreen> {
-  bool _slow = false;
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer(const Duration(seconds: 8), () {
-      if (mounted) setState(() => _slow = true);
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final session = context.watch<SessionProvider>();
-    final scheme = Theme.of(context).colorScheme;
-
-    return Scaffold(
-      body: Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const FitLinkLogo(height: 110),
-          const SizedBox(height: 28),
-          SizedBox(
-            width: 26,
-            height: 26,
-            child: CircularProgressIndicator(color: scheme.primary, strokeWidth: 2.5),
-          ),
-          if (session.profileError != null || _slow) ...[
-            const SizedBox(height: 24),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: Text(
-                session.profileError != null
-                    ? friendlyError(session.profileError)
-                    : 'Still loading your profile…',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: scheme.onSurfaceVariant),
-              ),
-            ),
-            if (session.isSignedIn)
-              TextButton(
-                onPressed: () => session.signOut(),
-                child: const Text('Sign out'),
-              ),
-          ],
-        ]),
-      ),
-    );
-  }
-}
-
-class FitLinkLogo extends StatelessWidget {
-  const FitLinkLogo({super.key, this.height = 80, this.isDark});
-  final double height;
-  final bool? isDark;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = isDark ?? Theme.of(context).brightness == Brightness.dark;
-    return Image.asset(
-      dark
-          ? 'assets/images/fitlink_logo_dark.png'
-          : 'assets/images/fitlink_logo_light.png',
-      height: height,
-      fit: BoxFit.contain,
-    );
-  }
-}
-</file>
-
 <file path="lib/screens/chat/chat_list_screen.dart">
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -5122,363 +4737,6 @@ class ChatListScreen extends StatelessWidget {
           },
         ),
       ),
-    );
-  }
-}
-</file>
-
-<file path="lib/screens/chat/chat_screen.dart">
-import 'dart:async';
-
-import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
-import 'package:provider/provider.dart';
-
-import '../../core/constants.dart';
-import '../../core/live_data.dart';
-import '../../core/theme.dart';
-import '../../core/widgets/common.dart';
-import '../../models/chat.dart';
-import '../../models/coaching.dart';
-import '../../providers/session_provider.dart';
-import '../../repositories/chat_repository.dart';
-import '../../repositories/coaching_repository.dart';
-import '../../services/api_service.dart';
-import '../../services/cache_service.dart';
-import '../../services/notification_service.dart';
-import '../../services/storage_service.dart';
-import '../coaching/coaching_widgets.dart';
-
-/// Real-time one-to-one chat. Messages stream from Firestore; the unsent text
-/// is kept as a draft in SharedPreferences.
-class ChatScreen extends StatelessWidget {
-  const ChatScreen({super.key, required this.chatId});
-  final String chatId;
-
-  @override
-  Widget build(BuildContext context) {
-    final repo = context.read<ChatRepository>();
-    return MultiProvider(
-      providers: [
-        StreamProvider<LiveData<List<ChatMessage>>>(
-          initialData: const LiveData.loading(),
-          create: (_) => repo.watchMessages(chatId).asLive(),
-        ),
-        StreamProvider<ChatThread?>(
-          initialData: null,
-          create: (_) => repo.watchThread(chatId),
-          catchError: (_, __) => null,
-        ),
-      ],
-      child: _ChatView(chatId: chatId),
-    );
-  }
-}
-
-class _ChatView extends StatefulWidget {
-  const _ChatView({required this.chatId});
-  final String chatId;
-
-  @override
-  State<_ChatView> createState() => _ChatViewState();
-}
-
-class _ChatViewState extends State<_ChatView> {
-  final _input = TextEditingController();
-  late final CacheService _cache = context.read<CacheService>();
-  late final NotificationService _notifications = context.read<NotificationService>();
-  Timer? _draftTimer;
-  bool _sending = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _input.text = _cache.chatDraft(widget.chatId) ?? '';
-    _input.addListener(() {
-      _draftTimer?.cancel();
-      _draftTimer = Timer(const Duration(milliseconds: 400), () => _cache.saveChatDraft(widget.chatId, _input.text));
-      setState(() {});
-    });
-    _notifications.activeChatId = widget.chatId;
-  }
-
-  @override
-  void dispose() {
-    _draftTimer?.cancel();
-    _cache.saveChatDraft(widget.chatId, _input.text);
-    if (_notifications.activeChatId == widget.chatId) _notifications.activeChatId = null;
-    _input.dispose();
-    super.dispose();
-  }
-
-  Future<void> _sendText() async {
-    final text = _input.text.trim();
-    if (text.isEmpty) return;
-    final uid = context.read<SessionProvider>().uid!;
-    setState(() => _sending = true);
-    try {
-      await context.read<ChatRepository>().send(widget.chatId, senderId: uid, text: text);
-      _input.clear();
-      await _cache.saveChatDraft(widget.chatId, '');
-      if (mounted) {
-        context.read<ApiService>().notify(type: 'chat', refId: widget.chatId, preview: text);
-      }
-    } catch (e) {
-      if (mounted) showSnack(context, friendlyError(e), error: true);
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
-  }
-
-  Future<void> _sendImage(bool camera) async {
-    final uid = context.read<SessionProvider>().uid!;
-    final storage = context.read<StorageService>();
-    final chats = context.read<ChatRepository>();
-    final api = context.read<ApiService>();
-    try {
-      final file = await storage.pickImage(fromCamera: camera, maxWidth: 1280);
-      if (file == null) return;
-      setState(() => _sending = true);
-      final url = await storage.uploadImage('chats/${widget.chatId}/${StorageService.uniqueName()}', file);
-      await chats.send(widget.chatId, senderId: uid, type: MessageType.image, imageUrl: url);
-      api.notify(type: 'chat', refId: widget.chatId, preview: '📷 Photo');
-    } catch (e) {
-      if (mounted) showSnack(context, friendlyError(e), error: true);
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final uid = context.watch<SessionProvider>().uid!;
-    final thread = context.watch<ChatThread?>();
-    final live = context.watch<LiveData<List<ChatMessage>>>();
-    final name = thread?.otherName(uid) ?? 'Chat';
-
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => goBack(context)),
-        titleSpacing: 0,
-        title: Row(children: [
-          UserAvatar(initials: initialsOf(name), url: thread?.otherPhoto(uid), radius: 18),
-          const SizedBox(width: 10),
-          Expanded(child: Text(name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17))),
-        ]),
-      ),
-      body: Column(children: [
-        Expanded(
-          child: LiveView<List<ChatMessage>>(
-            live: live,
-            isEmpty: (m) => m.isEmpty,
-            empty: const EmptyView(icon: Icons.waving_hand_outlined, title: 'Say hi 👋', message: 'Messages are private between you two.'),
-            builder: (msgs) => ListView.builder(
-              reverse: true,
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-              itemCount: msgs.length,
-              itemBuilder: (_, i) {
-                final m = msgs[i];
-                final showDate = i == msgs.length - 1 ||
-                    !_sameDay(m.createdAt, msgs[i + 1].createdAt);
-                return Column(children: [
-                  if (showDate && m.createdAt != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      child: Text(DateFormat.yMMMd().format(m.createdAt!),
-                          style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                    ),
-                  _Bubble(m: m, mine: m.senderId == uid),
-                ]);
-              },
-            ),
-          ),
-        ),
-        const Divider(height: 1),
-        SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
-            child: Row(children: [
-              PopupMenuButton<bool>(
-                icon: const Icon(Icons.add_photo_alternate_outlined),
-                onSelected: _sendImage,
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: true, child: Text('Take photo')),
-                  PopupMenuItem(value: false, child: Text('Choose from gallery')),
-                ],
-              ),
-              Expanded(
-                child: TextField(
-                  controller: _input,
-                  minLines: 1,
-                  maxLines: 4,
-                  maxLength: 2000,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: const InputDecoration(hintText: 'Write a message', counterText: ''),
-                ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                height: 48,
-                child: FilledButton(
-                  onPressed: _sending || _input.text.trim().isEmpty ? null : _sendText,
-                  style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
-                  child: _sending
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Text('Send'),
-                ),
-              ),
-            ]),
-          ),
-        ),
-      ]),
-    );
-  }
-
-  static bool _sameDay(DateTime? a, DateTime? b) =>
-      a != null && b != null && a.year == b.year && a.month == b.month && a.day == b.day;
-}
-
-class _Bubble extends StatelessWidget {
-  const _Bubble({required this.m, required this.mine});
-  final ChatMessage m;
-  final bool mine;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final maxW = MediaQuery.sizeOf(context).width * 0.75;
-    Widget content;
-    switch (m.type) {
-      case MessageType.image:
-        content = ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: GestureDetector(
-            onTap: () => showDialog(
-              context: context,
-              builder: (_) => Dialog(child: InteractiveViewer(child: Image.network(AppConfig.mediaUrl(m.imageUrl) ?? ''))),
-            ),
-            child: Image.network(AppConfig.mediaUrl(m.imageUrl) ?? '', width: 220, height: 220, fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const SizedBox(width: 220, height: 120, child: Icon(Icons.broken_image))),
-          ),
-        );
-      case MessageType.scan:
-        content = InkWell(
-          onTap: () => context.push('/scan/${m.payload['memberId']}/${m.payload['scanId']}'),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(color: AppColors.lime, borderRadius: BorderRadius.circular(14)),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.monitor_weight_outlined, size: 18, color: AppColors.ink),
-                SizedBox(width: 6),
-                Text('InBody scan attached', style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.ink)),
-              ]),
-              if ('${m.payload['headline'] ?? ''}'.isNotEmpty)
-                Text('${m.payload['headline']}', style: const TextStyle(color: AppColors.ink, fontSize: 13)),
-              const Text('Tap to view', style: TextStyle(color: AppColors.ink, fontSize: 12)),
-            ]),
-          ),
-        );
-      case MessageType.proposal:
-        content = _ProposalBubble(m: m);
-      case MessageType.text:
-        content = Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: mine ? AppColors.ink : scheme.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: mine ? null : Border.all(color: scheme.outline),
-          ),
-          child: Text(m.text, style: TextStyle(color: mine ? Colors.white : scheme.onSurface, height: 1.35)),
-        );
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
-        children: [
-          ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: m.type == MessageType.proposal ? maxW * 1.2 : maxW),
-            child: Column(
-              crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-              children: [
-                content,
-                if (m.createdAt != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, left: 4, right: 4),
-                    child: Text(DateFormat.jm().format(m.createdAt!),
-                        style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant)),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Proposal card inside the chat. The member can accept or counter directly
-/// while the coaching is still in the "proposed" state.
-class _ProposalBubble extends StatelessWidget {
-  const _ProposalBubble({required this.m});
-  final ChatMessage m;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = m.payload;
-    final coachingId = '${p['coachingId'] ?? ''}';
-    final user = context.watch<SessionProvider>().user!;
-    final coaching = context.watch<LiveData<List<Coaching>>>().data?.where((c) => c.id == coachingId).firstOrNull;
-    final proposal = PlanProposal(
-      title: '${p['title'] ?? 'Plan'}',
-      durationWeeks: (p['durationWeeks'] as num?)?.toInt() ?? 0,
-      sessionsPerWeek: (p['sessionsPerWeek'] as num?)?.toInt() ?? 0,
-      price: (p['price'] as num?)?.toInt() ?? 0,
-      nutrition: p['nutrition'] == true ? const NutritionTargets(calories: 0, proteinG: 0, waterL: 0) : null,
-    );
-    final canAnswer = coaching != null &&
-        coaching.status == CoachingStatus.proposed &&
-        coaching.memberId == user.uid &&
-        coaching.proposal?.title == proposal.title;
-
-    return ProposalCard(
-      proposal: proposal,
-      actions: canAnswer
-          ? Row(children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => context.push('/coaching/$coachingId/counter'),
-                  child: const Text('Counter'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton(
-                  onPressed: () async {
-                    try {
-                      await context.read<CoachingRepository>().acceptProposal(coachingId, user);
-                      if (context.mounted) {
-                        context.read<ApiService>().notify(type: 'coaching', refId: coachingId);
-                        showSnack(context, 'Plan accepted 💪');
-                      }
-                    } catch (e) {
-                      if (context.mounted) showSnack(context, friendlyError(e), error: true);
-                    }
-                  },
-                  child: const Text('Accept'),
-                ),
-              ),
-            ])
-          : SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: () => context.push('/coaching/$coachingId'),
-                child: Text(coaching == null ? 'View' : coaching.status.label),
-              ),
-            ),
     );
   }
 }
@@ -5587,365 +4845,6 @@ class _ProfileStatusCard extends StatelessWidget {
             const Icon(Icons.edit_outlined, color: AppColors.lime),
           ]),
         );
-      },
-    );
-  }
-}
-</file>
-
-<file path="lib/screens/coaching/coaching_detail_screen.dart">
-import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
-import 'package:provider/provider.dart';
-
-import '../../core/constants.dart';
-import '../../core/live_data.dart';
-import '../../core/theme.dart';
-import '../../core/widgets/common.dart';
-import '../../logic/coaching_flow.dart';
-import '../../models/app_user.dart';
-import '../../models/coaching.dart';
-import '../../models/scan.dart';
-import '../../providers/session_provider.dart';
-import '../../repositories/chat_repository.dart';
-import '../../repositories/coaching_repository.dart';
-import '../../repositories/scan_repository.dart';
-import '../../services/api_service.dart';
-import '../gyms/gym_detail_screen.dart' show promptText;
-import 'coaching_widgets.dart';
-
-/// The shared screen for one member↔PT coaching. Both sides watch the same
-/// Firestore document, so every action updates the other screen instantly.
-class CoachingDetailScreen extends StatelessWidget {
-  const CoachingDetailScreen({super.key, required this.coachingId});
-  final String coachingId;
-
-  @override
-  Widget build(BuildContext context) {
-    return StreamProvider<LiveData<Coaching?>>(
-      initialData: const LiveData.loading(),
-      create: (c) => c.read<CoachingRepository>().watch(coachingId).asLive(),
-      child: Consumer<LiveData<Coaching?>>(builder: (context, live, _) {
-        if (live.error != null) return Scaffold(appBar: AppBar(), body: ErrorView(error: live.error));
-        if (live.loading) return Scaffold(appBar: AppBar(), body: const LoadingView());
-        if (live.data == null) {
-          return Scaffold(appBar: AppBar(), body: const EmptyView(icon: Icons.search_off, title: 'Coaching not found'));
-        }
-        return _CoachingView(c: live.data!);
-      }),
-    );
-  }
-}
-
-class _CoachingView extends StatefulWidget {
-  const _CoachingView({required this.c});
-  final Coaching c;
-
-  @override
-  State<_CoachingView> createState() => _CoachingViewState();
-}
-
-class _CoachingViewState extends State<_CoachingView> {
-  bool _busy = false;
-  Coaching get c => widget.c;
-
-  Future<void> _run(Future<void> Function() action, String success) async {
-    setState(() => _busy = true);
-    try {
-      await action();
-      if (!mounted) return;
-      context.read<ApiService>().notify(type: 'coaching', refId: c.id);
-      showSnack(context, success);
-    } catch (e) {
-      if (mounted) showSnack(context, friendlyError(e), error: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _openChat(AppUser me) async {
-    final otherId = c.otherId(me.uid);
-    final id = await context.read<ChatRepository>().openThread(
-          meId: me.uid,
-          meName: me.name,
-          mePhoto: me.photoUrl,
-          otherId: otherId,
-          otherName: c.otherName(me.uid),
-          otherPhoto: c.otherPhoto(me.uid),
-        );
-    if (mounted) context.push('/chat/$id');
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final me = context.watch<SessionProvider>().user!;
-    final isPt = me.uid == c.ptId;
-    final repo = context.read<CoachingRepository>();
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
-
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => goBack(context)),
-        title: Text(c.otherName(me.uid), style: const TextStyle(fontSize: 18)),
-        actions: [
-          IconButton(tooltip: 'Chat', icon: const Icon(Icons.chat_bubble_outline), onPressed: () => _openChat(me)),
-        ],
-      ),
-      body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
-        AppCard(
-          child: Row(children: [
-            UserAvatar(initials: initialsOf(c.otherName(me.uid)), url: c.otherPhoto(me.uid), radius: 26),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(isPt ? 'Client' : 'Coach', style: TextStyle(color: muted, fontSize: 12)),
-                Text(c.otherName(me.uid), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                Text(
-                  '${AppConfig.goals[c.goal] ?? c.goal} · ${c.level} · ${c.mode == 'online' ? 'Online' : 'In gym'}',
-                  style: TextStyle(color: muted, fontSize: 13),
-                ),
-              ]),
-            ),
-            StatusChip(c.status),
-          ]),
-        ),
-        if (c.message.isNotEmpty) ...[
-          const SectionHeader('Request message'),
-          AppCard(child: Text(c.message)),
-        ],
-        if (c.status == CoachingStatus.active && c.proposal != null) _ProgressCard(c: c),
-        if (c.proposal != null) ...[
-          SectionHeader(c.status == CoachingStatus.active || c.status == CoachingStatus.completed ? 'Agreed plan' : 'Proposal'),
-          ProposalCard(proposal: c.proposal!),
-          const SizedBox(height: 8),
-          _PlanDetails(p: c.proposal!),
-        ],
-        if (c.counter != null && c.status == CoachingStatus.countered) ...[
-          const SectionHeader('Counter offer from client'),
-          AppCard(
-            color: AppColors.warning.withValues(alpha: 0.08),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              if (c.counter!.durationWeeks != null) Text('Duration: ${c.counter!.durationWeeks} weeks'),
-              if (c.counter!.price != null) Text('Price: ${egp(c.counter!.price!)}'),
-              if (c.counter!.notes.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(c.counter!.notes)),
-            ]),
-          ),
-        ],
-        if (isPt && c.sharedScanIds.isNotEmpty) _SharedScans(c: c),
-        const SectionHeader('Timeline'),
-        for (final e in c.events.reversed)
-          ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.radio_button_checked, size: 18),
-            title: Text(
-              '${CoachingStatusX.parse(e.status).label} by ${e.by == c.ptId ? c.ptName : c.memberName}',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text([
-              if (e.at != null) DateFormat.MMMd().add_jm().format(e.at!),
-              if (e.note.isNotEmpty) e.note,
-            ].join(' · ')),
-          ),
-      ]),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: _busy ? const LinearProgressIndicator() : _actions(context, me, isPt, repo),
-        ),
-      ),
-    );
-  }
-
-  Widget _actions(BuildContext context, AppUser me, bool isPt, CoachingRepository repo) {
-    final buttons = <Widget>[];
-    void add(Widget w) => buttons.add(Expanded(child: w));
-
-    if (isPt) {
-      switch (c.status) {
-        case CoachingStatus.requested:
-          add(OutlinedButton(
-            onPressed: () async {
-              final reason = await promptText(context, title: 'Decline request', hint: 'Optional reason', ok: 'Decline');
-              if (reason != null) await _run(() => repo.decline(c.id, me, reason), 'Request declined');
-            },
-            child: const Text('Decline'),
-          ));
-          add(FilledButton(onPressed: () => _run(() => repo.accept(c.id, me), 'Request accepted'), child: const Text('Accept')));
-        case CoachingStatus.accepted:
-          add(FilledButton.icon(
-            icon: const Icon(Icons.edit_note),
-            onPressed: () => context.push('/coaching/${c.id}/propose'),
-            label: const Text('Send plan proposal'),
-          ));
-        case CoachingStatus.proposed:
-          add(OutlinedButton(onPressed: () => context.push('/coaching/${c.id}/propose'), child: const Text('Revise proposal')));
-        case CoachingStatus.countered:
-          add(OutlinedButton(onPressed: () => context.push('/coaching/${c.id}/propose'), child: const Text('Revise')));
-          add(FilledButton(onPressed: () => _run(() => repo.acceptCounter(c.id, me), 'Counter accepted – plan is active'), child: const Text('Accept counter')));
-        case CoachingStatus.active:
-          add(FilledButton(
-            onPressed: () async {
-              if (await confirm(context, title: 'Complete coaching?', message: 'The client will be asked to leave a review.', ok: 'Complete')) {
-                await _run(() => repo.complete(c.id, me), 'Coaching marked as completed');
-              }
-            },
-            child: const Text('Mark as completed'),
-          ));
-        default:
-          break;
-      }
-    } else {
-      switch (c.status) {
-        case CoachingStatus.requested:
-        case CoachingStatus.accepted:
-        case CoachingStatus.countered:
-          add(OutlinedButton(
-            onPressed: () async {
-              if (await confirm(context, title: 'Cancel request?', message: 'Your coach will be notified.', danger: true, ok: 'Cancel request')) {
-                await _run(() => repo.cancel(c.id, me), 'Request cancelled');
-              }
-            },
-            child: const Text('Cancel request'),
-          ));
-        case CoachingStatus.proposed:
-          add(OutlinedButton(onPressed: () => context.push('/coaching/${c.id}/counter'), child: const Text('Counter')));
-          add(FilledButton(
-            onPressed: () => _run(() => repo.acceptProposal(c.id, me), 'Plan accepted – let\'s go! 💪'),
-            child: const Text('Accept'),
-          ));
-        case CoachingStatus.active:
-          add(OutlinedButton.icon(
-            icon: const Icon(Icons.monitor_weight_outlined),
-            onPressed: () => context.go('/home?tab=inbody'),
-            label: const Text('Share InBody'),
-          ));
-          add(FilledButton(onPressed: () => context.go('/home?tab=plans'), child: const Text('Open plan')));
-        case CoachingStatus.completed:
-          if (CoachingFlow.canReview(c, me.uid)) {
-            add(FilledButton.icon(
-              icon: const Icon(Icons.star_outline),
-              onPressed: () => context.push('/coaching/${c.id}/review'),
-              label: const Text('Leave a review'),
-            ));
-          }
-        default:
-          break;
-      }
-    }
-    if (buttons.isEmpty) {
-      return Text(
-        switch (c.status) {
-          CoachingStatus.proposed when isPt => 'Waiting for the client to respond…',
-          CoachingStatus.completed => c.reviewed ? 'Completed and reviewed. Thank you!' : 'Completed.',
-          CoachingStatus.declined => 'This request was declined.',
-          CoachingStatus.cancelled => 'This request was cancelled.',
-          _ => 'Waiting for your coach…',
-        },
-        textAlign: TextAlign.center,
-      );
-    }
-    return Row(children: [
-      for (var i = 0; i < buttons.length; i++) ...[if (i > 0) const SizedBox(width: 10), buttons[i]],
-    ]);
-  }
-}
-
-class _ProgressCard extends StatelessWidget {
-  const _ProgressCard({required this.c});
-  final Coaching c;
-
-  @override
-  Widget build(BuildContext context) {
-    final total = c.proposal!.totalSessions;
-    return Padding(
-      padding: const EdgeInsets.only(top: 16),
-      child: DarkCard(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('PROGRESS', style: TextStyle(color: AppColors.lime, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1)),
-          const SizedBox(height: 8),
-          LinearProgressIndicator(
-            value: total == 0 ? 0 : (c.sessionsDone / total).clamp(0, 1).toDouble(),
-            minHeight: 8,
-            color: AppColors.lime,
-            backgroundColor: Colors.white24,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          const SizedBox(height: 8),
-          Text('Week ${c.currentWeek} of ${c.proposal!.durationWeeks} · ${c.sessionsDone} of $total sessions done',
-              style: const TextStyle(color: Colors.white70)),
-        ]),
-      ),
-    );
-  }
-}
-
-class _PlanDetails extends StatelessWidget {
-  const _PlanDetails({required this.p});
-  final PlanProposal p;
-
-  @override
-  Widget build(BuildContext context) => ExpansionTile(
-        tilePadding: EdgeInsets.zero,
-        title: const Text('Plan details', style: TextStyle(fontWeight: FontWeight.w700)),
-        children: [
-          for (final d in p.workoutDays)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: CircleAvatar(backgroundColor: AppColors.limeSoft, child: Text(d.day, style: const TextStyle(fontSize: 12, color: AppColors.ink))),
-              title: Text('${d.title} · ${d.minutes} min'),
-              subtitle: Text(d.exercises.join(', ')),
-            ),
-          if (p.nutrition != null)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.restaurant_outlined),
-              title: Text('${p.nutrition!.calories} kcal · ${p.nutrition!.proteinG} g protein · ${fmtNum(p.nutrition!.waterL)} L water'),
-              subtitle: p.nutrition!.notes.isEmpty ? null : Text(p.nutrition!.notes),
-            ),
-          if (p.notes.isNotEmpty)
-            ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.notes), title: Text(p.notes)),
-        ],
-      );
-}
-
-/// Scans the client explicitly shared with this PT (security rules enforce it).
-class _SharedScans extends StatelessWidget {
-  const _SharedScans({required this.c});
-  final Coaching c;
-
-  @override
-  Widget build(BuildContext context) {
-    final me = context.read<SessionProvider>().uid!;
-    return StreamBuilder<List<Scan>>(
-      stream: context.read<ScanRepository>().watchSharedWith(c.memberId, me),
-      builder: (context, snap) {
-        final scans = snap.data ?? const <Scan>[];
-        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const SectionHeader('Shared InBody scans'),
-          if (snap.hasError) Text(friendlyError(snap.error)),
-          if (!snap.hasData && !snap.hasError) const LinearProgressIndicator(),
-          for (final s in scans)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: AppCard(
-                onTap: () => context.push('/scan/${c.memberId}/${s.id}'),
-                child: Row(children: [
-                  const Icon(Icons.monitor_weight_outlined),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      '${DateFormat.yMMMd().format(s.scanDate)} · '
-                      '${s['percentBodyFat'] != null ? '${fmtNum(s['percentBodyFat']!)}% fat' : ''}'
-                      '${s['skeletalMuscleMass'] != null ? ' · ${fmtNum(s['skeletalMuscleMass']!)} kg muscle' : ''}',
-                    ),
-                  ),
-                  const Icon(Icons.chevron_right),
-                ]),
-              ),
-            ),
-        ]);
       },
     );
   }
@@ -6955,342 +5854,6 @@ class _ReviewScreenState extends State<ReviewScreen> {
       ]),
     );
   }
-}
-</file>
-
-<file path="lib/screens/gyms/gym_detail_screen.dart">
-import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:go_router/go_router.dart';
-import 'package:latlong2/latlong.dart';
-import 'package:provider/provider.dart';
-
-import '../../core/live_data.dart';
-import '../../core/theme.dart';
-import '../../core/widgets/common.dart';
-import '../../models/app_user.dart';
-import '../../models/gym.dart';
-import '../../models/pt_profile.dart';
-import '../../providers/gym_filter_provider.dart';
-import '../../providers/session_provider.dart';
-import '../../repositories/admin_repository.dart';
-import '../../repositories/gym_repository.dart';
-import '../../repositories/pt_repository.dart';
-import '../../repositories/user_repository.dart';
-import '../trainers/trainers_screen.dart';
-
-class GymDetailScreen extends StatelessWidget {
-  const GymDetailScreen({super.key, required this.gymId});
-  final String gymId;
-
-  @override
-  Widget build(BuildContext context) {
-    return StreamProvider<LiveData<Gym?>>(
-      initialData: const LiveData.loading(),
-      create: (c) => c.read<GymRepository>().watchGym(gymId).asLive(),
-      child: Consumer<LiveData<Gym?>>(builder: (context, live, _) {
-        if (live.error != null) {
-          return Scaffold(appBar: AppBar(), body: ErrorView(error: live.error));
-        }
-        if (live.loading) return Scaffold(appBar: AppBar(), body: const LoadingView());
-        final gym = live.data;
-        if (gym == null) {
-          return Scaffold(
-            appBar: AppBar(),
-            body: const EmptyView(icon: Icons.storefront_outlined, title: 'Gym not found'),
-          );
-        }
-        return _GymDetail(gym: gym);
-      }),
-    );
-  }
-}
-
-class _GymDetail extends StatelessWidget {
-  const _GymDetail({required this.gym});
-  final Gym gym;
-
-  @override
-  Widget build(BuildContext context) {
-    final user = context.watch<SessionProvider>().user!;
-    final km = context.read<GymFilterProvider>().distanceTo(gym);
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
-    final isMyGym = user.gymId == gym.id;
-    final isOwner = user.uid == gym.ownerId;
-
-    return Scaffold(
-      body: CustomScrollView(slivers: [
-        SliverAppBar(
-          pinned: true,
-          expandedHeight: 240,
-          leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => goBack(context)),
-          actions: [
-            if (isOwner)
-              IconButton(icon: const Icon(Icons.edit_outlined), onPressed: () => context.push('/owner/gym')),
-            if (!isOwner)
-              PopupMenuButton<String>(
-                onSelected: (_) => _report(context, user),
-                itemBuilder: (_) => const [PopupMenuItem(value: 'report', child: Text('Report listing'))],
-              ),
-          ],
-          flexibleSpace: FlexibleSpaceBar(
-            background: gym.photos.isEmpty
-                ? const NetImage(radius: 0, icon: Icons.storefront_outlined)
-                : PageView(children: [for (final p in gym.photos) NetImage(url: p, radius: 0)]),
-          ),
-        ),
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-          sliver: SliverList.list(children: [
-            Wrap(spacing: 6, runSpacing: 6, children: [
-              if (gym.isSponsoredNow) const Tag('SPONSORED'),
-              if (gym.verified) const Tag('VERIFIED', icon: Icons.verified, color: AppColors.limeSoft, textColor: AppColors.ink),
-              if (isMyGym) const Tag('YOUR GYM', color: AppColors.ink, textColor: AppColors.lime),
-            ]),
-            const SizedBox(height: 8),
-            Text(gym.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 4),
-            Text(
-              [gym.area, '${km.toStringAsFixed(1)} km away', if (gym.openHours.isNotEmpty) gym.openHours].join(' · '),
-              style: TextStyle(color: muted),
-            ),
-            if (gym.description.isNotEmpty) ...[
-              const SectionHeader('About'),
-              Text(gym.description, style: const TextStyle(height: 1.45)),
-            ],
-            const SectionHeader('Membership tiers'),
-            if (gym.tiers.isEmpty) Text('No tiers listed yet.', style: TextStyle(color: muted)),
-            for (final t in gym.tiers) ...[
-              _TierCard(
-                tier: t,
-                current: isMyGym && user.gymTier == t.name,
-                onJoin: user.isMember ? () => _join(context, user, t) : null,
-              ),
-              const SizedBox(height: 10),
-            ],
-            if (gym.facilities.isNotEmpty) ...[
-              const SectionHeader('Facilities'),
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                for (final f in gym.facilities) Chip(label: Text(f), avatar: const Icon(Icons.check, size: 16)),
-              ]),
-            ],
-            if (gym.policies.isNotEmpty) ...[
-              const SectionHeader('Policies'),
-              for (final p in gym.policies)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Padding(padding: EdgeInsets.only(top: 7), child: Icon(Icons.circle, size: 6)),
-                    const SizedBox(width: 10),
-                    Expanded(child: Text(p)),
-                  ]),
-                ),
-            ],
-            const SectionHeader('Location'),
-            if (gym.address.isNotEmpty) Text(gym.address, style: TextStyle(color: muted)),
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: SizedBox(
-                height: 170,
-                child: FlutterMap(
-                  options: MapOptions(
-                    initialCenter: LatLng(gym.lat, gym.lng),
-                    initialZoom: 15,
-                    interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
-                  ),
-                  children: [
-                    TileLayer(
-                      urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                      userAgentPackageName: 'com.fitlink.app',
-                    ),
-                    MarkerLayer(markers: [
-                      Marker(
-                        point: LatLng(gym.lat, gym.lng),
-                        width: 40,
-                        height: 40,
-                        child: const Icon(Icons.location_on, size: 36, color: AppColors.ink),
-                      ),
-                    ]),
-                  ],
-                ),
-              ),
-            ),
-            _GymTrainers(gym: gym),
-            if (user.isPt) _AffiliationAction(gym: gym, user: user),
-            if (isMyGym && user.isMember) ...[
-              const SizedBox(height: 20),
-              OutlinedButton(
-                onPressed: () async {
-                  if (await confirm(context, title: 'Leave gym?', message: 'You will be removed from ${gym.name}.', danger: true, ok: 'Leave')) {
-                    if (context.mounted) await context.read<UserRepository>().leaveGym(user);
-                  }
-                },
-                child: const Text('Leave this gym'),
-              ),
-            ],
-          ]),
-        ),
-      ]),
-    );
-  }
-
-  Future<void> _join(BuildContext context, AppUser user, GymTier tier) async {
-    final ok = await confirm(
-      context,
-      title: 'Join ${gym.name}',
-      message: '${tier.name} – ${egp(tier.price)} per ${tier.period}.\n\nPayment is simulated in this prototype.',
-      ok: 'Pay & join',
-    );
-    if (!ok || !context.mounted) return;
-    try {
-      await context.read<UserRepository>().joinGym(user, gym, tier);
-      if (context.mounted) showSnack(context, 'Welcome to ${gym.name}! 🎉');
-    } catch (e) {
-      if (context.mounted) showSnack(context, friendlyError(e), error: true);
-    }
-  }
-
-  Future<void> _report(BuildContext context, AppUser user) async {
-    final reason = await promptText(context, title: 'Report ${gym.name}', hint: 'What is wrong with this listing?');
-    if (reason == null || !context.mounted) return;
-    await context.read<AdminRepository>().submitReport(
-          reporterId: user.uid,
-          targetType: 'gym',
-          targetId: gym.id,
-          targetName: gym.name,
-          reason: reason,
-        );
-    if (context.mounted) showSnack(context, 'Thanks – our team will review it.');
-  }
-}
-
-class _TierCard extends StatelessWidget {
-  const _TierCard({required this.tier, required this.current, this.onJoin});
-  final GymTier tier;
-  final bool current;
-  final VoidCallback? onJoin;
-
-  @override
-  Widget build(BuildContext context) => AppCard(
-        highlighted: current,
-        child: Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(tier.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              Text('${egp(tier.price)} / ${tier.period}', style: const TextStyle(fontWeight: FontWeight.w600)),
-              if (tier.perks.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(tier.perks.join(' · '),
-                    style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-              ],
-            ]),
-          ),
-          if (current)
-            const Tag('CURRENT', color: AppColors.lime, textColor: AppColors.ink)
-          else if (onJoin != null)
-            FilledButton(
-              onPressed: onJoin,
-              style: FilledButton.styleFrom(minimumSize: const Size(70, 40)),
-              child: const Text('Join'),
-            ),
-        ]),
-      );
-}
-
-class _GymTrainers extends StatelessWidget {
-  const _GymTrainers({required this.gym});
-  final Gym gym;
-
-  @override
-  Widget build(BuildContext context) {
-    final pts = context.watch<LiveData<List<PtProfile>>>().data ?? const <PtProfile>[];
-    return StreamBuilder<Set<String>>(
-      stream: context.read<PtRepository>().watchApprovedPtIds(gym.id),
-      builder: (context, snap) {
-        final ids = snap.data ?? const <String>{};
-        final list = pts.where((p) => ids.contains(p.id)).toList();
-        if (list.isEmpty) return const SizedBox.shrink();
-        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const SectionHeader('Trainers at this gym'),
-          for (final p in list) ...[TrainerCard(pt: p), const SizedBox(height: 10)],
-        ]);
-      },
-    );
-  }
-}
-
-class _AffiliationAction extends StatelessWidget {
-  const _AffiliationAction({required this.gym, required this.user});
-  final Gym gym;
-  final AppUser user;
-
-  @override
-  Widget build(BuildContext context) {
-    final repo = context.read<PtRepository>();
-    return StreamBuilder<List<Affiliation>>(
-      stream: repo.watchPtAffiliations(user.uid),
-      builder: (context, snap) {
-        final mine = (snap.data ?? const <Affiliation>[]).where((a) => a.gymId == gym.id).firstOrNull;
-        return Padding(
-          padding: const EdgeInsets.only(top: 20),
-          child: mine == null
-              ? FilledButton.icon(
-                  icon: const Icon(Icons.handshake_outlined),
-                  label: const Text('Request to coach at this gym'),
-                  onPressed: () async {
-                    try {
-                      await repo.requestAffiliation(ptId: user.uid, ptName: user.name, gym: gym);
-                      if (context.mounted) showSnack(context, 'Request sent to the gym owner');
-                    } catch (e) {
-                      if (context.mounted) showSnack(context, friendlyError(e), error: true);
-                    }
-                  },
-                )
-              : AppCard(
-                  child: Row(children: [
-                    Icon(mine.status == 'approved' ? Icons.verified : Icons.hourglass_top),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(switch (mine.status) {
-                        'approved' => 'You are listed as a trainer at this gym.',
-                        'rejected' => 'The gym declined your affiliation request.',
-                        _ => 'Affiliation request pending owner approval.',
-                      }),
-                    ),
-                  ]),
-                ),
-        );
-      },
-    );
-  }
-}
-
-/// Small dialog that asks for one line of text.
-Future<String?> promptText(BuildContext context, {required String title, String? hint, String ok = 'Send'}) {
-  final ctrl = TextEditingController();
-  return showDialog<String>(
-    context: context,
-    builder: (c) => AlertDialog(
-      title: Text(title),
-      content: TextField(
-        controller: ctrl,
-        autofocus: true,
-        maxLines: 3,
-        maxLength: 300,
-        decoration: InputDecoration(hintText: hint),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
-        FilledButton(
-          onPressed: () {
-            if (ctrl.text.trim().length >= 3) Navigator.pop(c, ctrl.text.trim());
-          },
-          child: Text(ok),
-        ),
-      ],
-    ),
-  );
 }
 </file>
 
@@ -9050,6 +7613,7 @@ import '../../core/constants.dart';
 import '../../core/live_data.dart';
 import '../../core/validators.dart';
 import '../../core/widgets/common.dart';
+import '../../services/api_service.dart';
 import '../../providers/session_provider.dart';
 import '../../repositories/user_repository.dart';
 import '../../services/storage_service.dart';
@@ -9083,10 +7647,21 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       context: context,
       showDragHandle: true,
       builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(leading: const Icon(Icons.camera_alt_outlined), title: const Text('Take photo'), onTap: () => Navigator.pop(c, true)),
-          ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Choose from gallery'), onTap: () => Navigator.pop(c, false)),
-        ]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Take photo'),
+              onTap: () => Navigator.pop(c, true),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.pop(c, false),
+            ),
+          ],
+        ),
       ),
     );
     if (camera == null) return;
@@ -9098,12 +7673,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     if (!_form.currentState!.validate()) return;
     final users = context.read<UserRepository>();
     final storage = context.read<StorageService>();
+    final api = context.read<ApiService>();
     setState(() => _busy = true);
     try {
       String? url;
       if (_photo != null) url = await storage.uploadImage('users/${_user.uid}/avatar.jpg', _photo!);
       await users.updateProfile(_user.uid, name: _name.text, phone: _phone.text, goal: _goal, photoUrl: url);
-      if (_user.isPt) await users.syncPtIdentity(_user.uid, name: _name.text, photoUrl: url);
+      // Syncs pts, chats, coachings, affiliations, and gym members in real time
+      await api.syncProfile(name: _name.text, photoUrl: url);
       if (!mounted) return;
       showSnack(context, 'Profile updated');
       goBack(context);
@@ -9120,447 +7697,77 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       appBar: AppBar(title: const Text('Edit profile')),
       body: Form(
         key: _form,
-        child: ListView(padding: const EdgeInsets.all(20), children: [
-          Center(
-            child: GestureDetector(
-              onTap: _pickPhoto,
-              child: Stack(children: [
-                _photo != null
-                    ? CircleAvatar(radius: 52, backgroundImage: FileImage(_photo!))
-                    : UserAvatar(initials: _user.initials, url: _user.photoUrl, radius: 52),
-                Positioned(
-                  right: 0,
-                  bottom: 0,
-                  child: CircleAvatar(
-                    radius: 18,
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    child: Icon(Icons.camera_alt, size: 18, color: Theme.of(context).colorScheme.onPrimary),
-                  ),
-                ),
-              ]),
-            ),
-          ),
-          const SizedBox(height: 24),
-          TextFormField(
-            controller: _name,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Full name'),
-            validator: Validators.name,
-          ),
-          const SizedBox(height: 14),
-          TextFormField(
-            controller: _phone,
-            keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(labelText: 'Phone (optional)', hintText: '+201xxxxxxxxx'),
-            validator: Validators.phone,
-          ),
-          if (_user.isMember) ...[
-            const SizedBox(height: 14),
-            DropdownButtonFormField<String>(
-              initialValue: _goal,
-              decoration: const InputDecoration(labelText: 'Fitness goal'),
-              items: [for (final e in AppConfig.goals.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
-              onChanged: (v) => setState(() => _goal = v ?? _goal),
-            ),
-          ],
-          const SizedBox(height: 24),
-          BusyButton(label: 'Save changes', busy: _busy, onPressed: _save),
-        ]),
-      ),
-    );
-  }
-}
-</file>
-
-<file path="lib/screens/profile/premium_screen.dart">
-import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-import 'package:intl/intl.dart';
-
-import '../../core/constants.dart';
-import '../../core/live_data.dart';
-import '../../core/theme.dart';
-import '../../core/widgets/common.dart';
-import '../../providers/session_provider.dart';
-import '../../services/api_service.dart';
-
-/// Premium subscription with simulated payment. The upgrade itself is done by
-/// the backend (/premium/activate) – the app can never set isPremium directly.
-class PremiumScreen extends StatefulWidget {
-  const PremiumScreen({super.key});
-
-  @override
-  State<PremiumScreen> createState() => _PremiumScreenState();
-}
-
-class _PremiumScreenState extends State<PremiumScreen> {
-  String _plan = 'yearly';
-  bool _busy = false;
-
-  Future<void> _buy() async {
-    final plan = AppConfig.premiumPlans[_plan]!;
-    final paid = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => _FakeCheckout(label: plan.label, price: plan.price),
-    );
-    if (paid != true || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      await context.read<ApiService>().activatePremium(_plan);
-      if (!mounted) return;
-      showSnack(context, 'Welcome to FitLink Premium! 🎉');
-      goBack(context);
-    } catch (e) {
-      if (mounted) showSnack(context, friendlyError(e), error: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _cancel() async {
-    final ok = await confirm(
-      context,
-      title: 'Unsubscribe from Premium?',
-      message: 'You will immediately return to the free plan '
-          '(${AppConfig.freeScanQuota} free InBody analyses and ${AppConfig.freeProgressQuota} free progress report). '
-          'You can subscribe again anytime.',
-      ok: 'Unsubscribe',
-      danger: true,
-    );
-    if (!ok || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      await context.read<ApiService>().cancelPremium();
-      if (!mounted) return;
-      showSnack(context, 'You have unsubscribed from FitLink Premium.');
-      goBack(context);
-    } catch (e) {
-      if (mounted) showSnack(context, friendlyError(e), error: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final user = context.watch<SessionProvider>().user!;
-    return Scaffold(
-      appBar: AppBar(title: const Text('FitLink Premium')),
-      body: ListView(padding: const EdgeInsets.all(20), children: [
-        const DarkCard(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Icon(Icons.workspace_premium, color: AppColors.lime, size: 36),
-            SizedBox(height: 10),
-            Text('Understand every scan', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800)),
-            SizedBox(height: 6),
-            Text('Free accounts include 2 InBody analyses and 1 progress report.',
-                style: TextStyle(color: Colors.white70)),
-          ]),
-        ),
-        const SizedBox(height: 16),
-        for (final f in const [
-          'Unlimited AI InBody explanations',
-          'Unlimited progress-over-time analysis',
-          'History charts for every metric',
-          'Share any scan with your coach',
-        ])
-          ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.check_circle, color: AppColors.success), title: Text(f)),
-        const SizedBox(height: 8),
-        if (user.isPremium) ...[
-          AppCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(
-                'Active plan: ${AppConfig.premiumPlans[user.premiumPlan]?.label ?? 'Premium'}',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                user.premiumUntil == null
-                    ? 'Thank you for supporting FitLink!'
-                    : 'Valid until ${DateFormat.yMMMd().format(user.premiumUntil!)}',
-                style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
-              ),
-            ]),
-          ),
-          const SizedBox(height: 16),
-          OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.danger,
-              side: const BorderSide(color: AppColors.danger),
-            ),
-            onPressed: _busy ? null : _cancel,
-            child: _busy
-                ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2.4))
-                : const Text('Unsubscribe from Premium'),
-          ),
-        ]
-        else ...[
-          for (final e in AppConfig.premiumPlans.entries) ...[
-            AppCard(
-              highlighted: _plan == e.key,
-              onTap: () => setState(() => _plan = e.key),
-              child: Row(children: [
-                Icon(_plan == e.key ? Icons.radio_button_checked : Icons.radio_button_off),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(e.value.label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                    if (e.key == 'yearly') const Text('Save 24% vs monthly', style: TextStyle(fontSize: 12)),
-                  ]),
-                ),
-                Text('${egp(e.value.price)}/${e.value.period}', style: const TextStyle(fontWeight: FontWeight.w800)),
-              ]),
-            ),
-            const SizedBox(height: 10),
-          ],
-          const SizedBox(height: 8),
-          BusyButton(label: 'Continue', busy: _busy, onPressed: _buy),
-          const SizedBox(height: 8),
-          Text('Payment is simulated in this prototype. Cancel anytime.',
-              textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-        ],
-      ]),
-    );
-  }
-}
-
-class _FakeCheckout extends StatefulWidget {
-  const _FakeCheckout({required this.label, required this.price});
-  final String label;
-  final int price;
-
-  @override
-  State<_FakeCheckout> createState() => _FakeCheckoutState();
-}
-
-class _FakeCheckoutState extends State<_FakeCheckout> {
-  final _form = GlobalKey<FormState>();
-  bool _processing = false;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.viewInsetsOf(context).bottom + 20),
-        child: Form(
-          key: _form,
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text('Pay ${egp(widget.price)}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-            Text('${widget.label} plan · simulated checkout'),
-            const SizedBox(height: 16),
-            TextFormField(
-              initialValue: '4242 4242 4242 4242',
-              decoration: const InputDecoration(labelText: 'Card number (test)'),
-              keyboardType: TextInputType.number,
-              validator: (v) => (v ?? '').replaceAll(' ', '').length == 16 ? null : 'Enter 16 digits',
-            ),
-            const SizedBox(height: 10),
-            Row(children: [
-              Expanded(
-                child: TextFormField(
-                  initialValue: '12/30',
-                  decoration: const InputDecoration(labelText: 'MM/YY'),
-                  validator: (v) => RegExp(r'^\d{2}/\d{2}$').hasMatch(v ?? '') ? null : 'MM/YY',
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextFormField(
-                  initialValue: '123',
-                  decoration: const InputDecoration(labelText: 'CVC'),
-                  validator: (v) => RegExp(r'^\d{3}$').hasMatch(v ?? '') ? null : '3 digits',
-                ),
-              ),
-            ]),
-            const SizedBox(height: 16),
-            BusyButton(
-              label: 'Pay now',
-              busy: _processing,
-              onPressed: () async {
-                if (!_form.currentState!.validate()) return;
-                setState(() => _processing = true);
-                await Future.delayed(const Duration(milliseconds: 1200));
-                if (context.mounted) Navigator.pop(context, true);
-              },
-            ),
-          ]),
-        ),
-      );
-}
-</file>
-
-<file path="lib/screens/profile/profile_screen.dart">
-import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
-import 'package:provider/provider.dart';
-
-import '../../core/constants.dart';
-import '../../core/theme.dart';
-import '../../core/widgets/common.dart';
-import '../../models/app_user.dart';
-import '../../providers/session_provider.dart';
-import '../../providers/settings_provider.dart';
-
-class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final session = context.watch<SessionProvider>();
-    final user = session.user;
-    if (user == null) return const Scaffold(body: LoadingView());
-    final settings = context.watch<SettingsProvider>();
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
-
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => goBack(context)),
-        title: const Text('Profile'),
-        actions: [
-          TextButton.icon(
-            onPressed: () => context.push('/profile/edit'),
-            icon: const Icon(Icons.edit_outlined, size: 18),
-            label: const Text('Edit'),
-          ),
-        ],
-      ),
-      body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 32), children: [
-        Center(
-          child: Column(children: [
-            UserAvatar(initials: user.initials, url: user.photoUrl, radius: 46),
-            const SizedBox(height: 12),
-            Text(user.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
-            Text(user.email, style: TextStyle(color: muted)),
-            const SizedBox(height: 8),
-            Wrap(spacing: 6, children: [
-              Tag(user.role.label.toUpperCase()),
-              if (user.isPremium) const Tag('PREMIUM', icon: Icons.workspace_premium, color: AppColors.lime, textColor: AppColors.ink),
-            ]),
-          ]),
-        ),
-        const SizedBox(height: 20),
-        if (user.isMember) ...[
-          AppCard(
-            child: Column(children: [
-              _Row(icon: Icons.flag_outlined, label: 'Goal', value: AppConfig.goals[user.goal] ?? user.goal),
-              const Divider(),
-              _Row(
-                icon: Icons.storefront_outlined,
-                label: 'Gym',
-                value: user.gymName == null ? 'Not a member yet' : '${user.gymName} · ${user.gymTier}',
-                onTap: user.gymId == null ? null : () => context.push('/gyms/${user.gymId}'),
-              ),
-            ]),
-          ),
-          const SizedBox(height: 12),
-          user.isPremium
-              ? AppCard(
-                  child: _Row(
-                    icon: Icons.workspace_premium,
-                    label: 'Premium',
-                    value: user.premiumUntil == null
-                        ? 'Active · Manage plan'
-                        : 'Until ${DateFormat.yMMMd().format(user.premiumUntil!)} · Manage',
-                    onTap: () => context.push('/premium'),
-                  ),
-                )
-              : DarkCard(
-                  onTap: () => context.push('/premium'),
-                  child: const Row(children: [
-                    Icon(Icons.workspace_premium_outlined, color: AppColors.lime),
-                    SizedBox(width: 12),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text('Go Premium', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
-                        Text('Unlimited InBody analysis and progress reports',
-                            style: TextStyle(color: Colors.white70, fontSize: 13)),
-                      ]),
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Center(
+              child: GestureDetector(
+                onTap: _pickPhoto,
+                child: Stack(
+                  children: [
+                    _photo != null
+                        ? CircleAvatar(
+                            radius: 52,
+                            backgroundImage: FileImage(_photo!),
+                          )
+                        : UserAvatar(
+                            initials: _user.initials,
+                            url: _user.photoUrl,
+                            radius: 52,
+                          ),
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: CircleAvatar(
+                        radius: 18,
+                        backgroundColor: Theme.of(context).colorScheme.primary,
+                        child: Icon(
+                          Icons.camera_alt,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.onPrimary,
+                        ),
+                      ),
                     ),
-                    Icon(Icons.chevron_right, color: AppColors.lime),
-                  ]),
+                  ],
                 ),
-        ],
-        if (user.isPt)
-          AppCard(
-            child: Column(children: [
-              _Row(icon: Icons.badge_outlined, label: 'Trainer profile', value: 'Bio, prices, transformations', onTap: () => context.push('/pt/edit')),
-              const Divider(),
-              _Row(icon: Icons.visibility_outlined, label: 'Public view', value: 'See what members see', onTap: () => context.push('/trainers/${user.uid}')),
-            ]),
-          ),
-        if (user.isOwner)
-          AppCard(
-            child: _Row(icon: Icons.storefront_outlined, label: 'Gym listing', value: 'Edit tiers, photos, policies', onTap: () => context.push('/owner/gym')),
-          ),
-        const SectionHeader('Settings'),
-        AppCard(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Theme', style: TextStyle(fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<ThemeMode>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: ThemeMode.system, label: Text('System'), icon: Icon(Icons.brightness_auto)),
-                  ButtonSegment(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode_outlined)),
-                  ButtonSegment(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode_outlined)),
-                ],
-                selected: {settings.themeMode},
-                onSelectionChanged: (s) => settings.setThemeMode(s.first),
               ),
             ),
-          ]),
+            const SizedBox(height: 24),
+            TextFormField(
+              controller: _name,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Full name'),
+              validator: Validators.name,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone (optional)',
+                hintText: '+201xxxxxxxxx',
+              ),
+              validator: Validators.phone,
+            ),
+            if (_user.isMember) ...[
+              const SizedBox(height: 14),
+              DropdownButtonFormField<String>(
+                initialValue: _goal,
+                decoration: const InputDecoration(labelText: 'Fitness goal'),
+                items: [
+                  for (final e in AppConfig.goals.entries)
+                    DropdownMenuItem(value: e.key, child: Text(e.value)),
+                ],
+                onChanged: (v) => setState(() => _goal = v ?? _goal),
+              ),
+            ],
+            const SizedBox(height: 24),
+            BusyButton(label: 'Save changes', busy: _busy, onPressed: _save),
+          ],
         ),
-        const SizedBox(height: 24),
-        OutlinedButton.icon(
-          icon: const Icon(Icons.logout),
-          label: const Text('Log out'),
-          onPressed: () async {
-            if (await confirm(context, title: 'Log out?', message: 'You will need to sign in again.', ok: 'Log out')) {
-              await session.signOut();
-            }
-          },
-        ),
-        const SizedBox(height: 12),
-        Center(
-          child: Text(
-            'FitLink v1.0 · Member since ${user.createdAt == null ? '-' : DateFormat.yMMM().format(user.createdAt!)}',
-            style: TextStyle(fontSize: 12, color: muted),
-          ),
-        ),
-      ]),
+      ),
     );
   }
-}
-
-class _Row extends StatelessWidget {
-  const _Row({required this.icon, required this.label, required this.value, this.onTap});
-  final IconData icon;
-  final String label;
-  final String value;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) => InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(children: [
-            Icon(icon, size: 22),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
-                Text(value, style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-              ]),
-            ),
-            if (onTap != null) const Icon(Icons.chevron_right),
-          ]),
-        ),
-      );
 }
 </file>
 
@@ -10397,154 +8604,6 @@ class TrainerCard extends StatelessWidget {
       ]),
     );
   }
-}
-</file>
-
-<file path="lib/services/api_service.dart">
-import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:http/http.dart' as http;
-
-import '../core/constants.dart';
-
-class ApiException implements Exception {
-  final int status;
-  final String message;
-  final String? code;
-  const ApiException(this.status, this.message, [this.code]);
-
-  /// 402 = the free AI quota is used up and premium is required.
-  bool get needsPremium => status == 402;
-
-  @override
-  String toString() => message;
-}
-
-/// Client for the FitLink REST backend (backend/ folder).
-/// Every request carries the user's Firebase ID token, which the backend
-/// verifies before doing anything. The LLM key never touches the app.
-class ApiService {
-  ApiService({http.Client? client, String? baseUrl})
-      : _client = client ?? http.Client(),
-        baseUrl = baseUrl ?? AppConfig.backendUrl;
-
-  final http.Client _client;
-  final String baseUrl;
-
-  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body,
-      {Duration timeout = const Duration(seconds: 60)}) async {
-    final token = await FirebaseAuth.instance.currentUser?.getIdToken();
-    if (token == null) throw const ApiException(401, 'Please sign in again.');
-
-    http.Response res;
-    try {
-      res = await _client
-          .post(
-            Uri.parse('$baseUrl$path'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(timeout);
-    } on TimeoutException {
-      throw const ApiException(408, 'The server took too long to respond. Please try again.');
-    } on SocketException {
-      throw const ApiException(0, 'Could not reach the FitLink server. Check your connection.');
-    } on http.ClientException {
-      throw const ApiException(0, 'Could not reach the FitLink server. Check your connection.');
-    }
-
-    Map<String, dynamic> data = {};
-    try {
-      if (res.body.isNotEmpty) data = Map<String, dynamic>.from(jsonDecode(res.body) as Map);
-    } on FormatException {
-      data = {};
-    }
-    if (res.statusCode >= 200 && res.statusCode < 300) return data;
-    throw ApiException(
-      res.statusCode,
-      (data['error'] as String?) ?? 'Request failed (${res.statusCode}).',
-      data['code'] as String?,
-    );
-  }
-
-  // ---------- AI ----------
-
-  /// Step 3 of the InBody pipeline: the multimodal LLM reads the sheet image
-  /// and returns strict JSON values (validated against a schema server-side).
-  Future<({Map<String, double?> values, DateTime? scanDate})> extractInBody(List<int> imageBytes) async {
-    final data = await _post('/ai/inbody/extract', {
-      'imageBase64': base64Encode(imageBytes),
-      'mimeType': 'image/jpeg',
-    }, timeout: const Duration(seconds: 90));
-    final raw = Map<String, dynamic>.from(data['values'] as Map? ?? {});
-    return (
-      values: raw.map((k, v) => MapEntry(k, v is num ? v.toDouble() : null)),
-      scanDate: DateTime.tryParse('${data['scanDate'] ?? ''}'),
-    );
-  }
-
-  /// Step 5: confirmed values + goal -> plain-language explanation.
-  Future<({String summary, List<String> nextSteps})> explainInBody(
-      Map<String, double> values, String goal) async {
-    final data = await _post('/ai/inbody/explain', {'values': values, 'goal': goal});
-    return (
-      summary: '${data['summary'] ?? ''}',
-      nextSteps: (data['nextSteps'] as List? ?? []).map((e) => '$e').toList(),
-    );
-  }
-
-  /// Progress narrative. Only computed deltas are sent, never raw scans.
-  Future<({String narrative, List<String> focus})> analyzeProgress(Map<String, dynamic> progress) async {
-    final data = await _post('/ai/inbody/progress', {'progress': progress});
-    return (
-      narrative: '${data['narrative'] ?? ''}',
-      focus: (data['focus'] as List? ?? []).map((e) => '$e').toList(),
-    );
-  }
-
-  // ---------- Notifications ----------
-
-  /// Asks the backend to push a notification to the *other* participant of a
-  /// coaching or chat. The backend checks the caller is a participant.
-  Future<void> notify({required String type, required String refId, String? preview}) async {
-    try {
-      await _post('/notify', {'type': type, 'refId': refId, if (preview != null) 'preview': preview},
-          timeout: const Duration(seconds: 15));
-    } catch (_) {
-      // Notifications are best-effort; never block the user flow on them.
-    }
-  }
-
-  // ---------- Media ----------
-
-  /// Uploads an image to the backend's media store and returns its relative URL.
-  Future<String> uploadImage(String path, List<int> bytes) async {
-    final data = await _post('/files/upload', {'path': path, 'imageBase64': base64Encode(bytes)},
-        timeout: const Duration(seconds: 90));
-    final url = data['url'];
-    if (url is! String || url.isEmpty) throw const ApiException(500, 'Upload failed.');
-    return url;
-  }
-
-  // ---------- Sensitive writes ----------
-
-  Future<DateTime?> activatePremium(String plan) async {
-    final data = await _post('/premium/activate', {'plan': plan});
-    return DateTime.tryParse('${data['premiumUntil'] ?? ''}');
-  }
-
-  Future<void> cancelPremium() => _post('/premium/cancel', {});
-
-  Future<void> sponsorGym(String gymId, int days) => _post('/gyms/sponsor', {'gymId': gymId, 'days': days});
-
-  Future<void> submitReview({required String coachingId, required int rating, required String comment}) =>
-      _post('/reviews', {'coachingId': coachingId, 'rating': rating, 'comment': comment});
 }
 </file>
 
@@ -11789,69 +9848,6 @@ service cloud.firestore {
 }
 </file>
 
-<file path="pubspec.yaml">
-name: fitlink
-description: FitLink – connects gym-goers, personal trainers and gym owners in Egypt.
-publish_to: 'none'
-version: 1.0.0+1
-
-environment:
-  sdk: '>=3.9.0 <4.0.0'
-
-dependencies:
-  flutter:
-    sdk: flutter
-
-  # Firebase
-  firebase_core: ^4.0.0
-  firebase_auth: ^6.0.0
-  cloud_firestore: ^6.0.0
-  firebase_messaging: ^16.0.0
-
-  # State + navigation
-  provider: ^6.1.2
-  go_router: ^16.0.0
-
-  # Networking / backend
-  http: ^1.2.2
-
-  # Device capabilities
-  geolocator: ^14.0.0
-  image_picker: ^1.1.2
-  google_mlkit_text_recognition: ^0.15.0
-
-  # Maps (OpenStreetMap)
-  flutter_map: ^8.1.0
-  latlong2: ^0.9.1
-
-  # Local persistence
-  hive: ^2.2.3
-  hive_flutter: ^1.1.0
-  shared_preferences: ^2.3.2
-
-  # UI helpers
-  fl_chart: ^1.0.0
-  intl: ^0.20.2
-
-dev_dependencies:
-  flutter_test:
-    sdk: flutter
-  flutter_lints: ^5.0.0
-  flutter_launcher_icons: ^0.14.3
-
-flutter_launcher_icons:
-  android: true
-  ios: false
-  image_path: "assets/images/fitlink_logo_dark.png"
-  adaptive_icon_background: "#0E0E0E"
-  adaptive_icon_foreground: "assets/images/fitlink_logo_dark.png"
-
-flutter:
-  uses-material-design: true
-  assets:
-    - assets/images/
-</file>
-
 <file path="README.md">
 # FitLink
 
@@ -12168,6 +10164,243 @@ All endpoints require a verified Firebase ID token. AI routes are rate-limited p
 * Arabic localisation and accessibility review are natural next steps.
 </file>
 
+<file path="backend/src/routes/writes.js">
+import { Router } from 'express';
+
+import { db, FieldValue, Timestamp } from '../lib/firebase.js';
+import { HttpError, route } from '../lib/http.js';
+import { sendToUser } from './notify.js';
+
+/**
+ * Sensitive writes the app is not allowed to make directly (locked by
+ * firestore.rules): premium upgrades, sponsored placement and verified reviews.
+ */
+const router = Router();
+
+const PLANS = { monthly: { days: 30, price: 99 }, yearly: { days: 365, price: 899 } };
+const SPONSOR = { 7: 500, 30: 1500 };
+const addDays = (d, n) => new Date(d.getTime() + n * 24 * 60 * 60 * 1000);
+
+// POST /premium/activate { plan }
+router.post(
+  '/premium/activate',
+  route(async (req, res) => {
+    const plan = PLANS[req.body?.plan];
+    if (!plan) throw new HttpError(400, 'Unknown plan.');
+    const ref = db.doc(`users/${req.uid}`);
+    const premiumUntil = await db.runTransaction(async (tx) => {
+      const u = (await tx.get(ref)).data();
+      const current = u?.premiumUntil?.toDate?.();
+      const start = current && current > new Date() ? current : new Date();
+      const until = addDays(start, plan.days);
+      tx.update(ref, { isPremium: true, premiumUntil: Timestamp.fromDate(until), premiumPlan: req.body.plan });
+      tx.set(db.collection('payments').doc(), {
+        uid: req.uid,
+        kind: 'premium',
+        plan: req.body.plan,
+        amountEgp: plan.price,
+        simulated: true,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      return until;
+    });
+    res.json({ ok: true, premiumUntil: premiumUntil.toISOString() });
+  }),
+);
+
+// POST /premium/cancel
+router.post(
+  '/premium/cancel',
+  route(async (req, res) => {
+    const ref = db.doc(`users/${req.uid}`);
+    await db.runTransaction(async (tx) => {
+      const u = (await tx.get(ref)).data();
+      if (!u?.isPremium) throw new HttpError(409, 'You do not have an active Premium subscription.');
+      tx.update(ref, {
+        isPremium: false,
+        premiumUntil: FieldValue.delete(),
+        premiumPlan: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.set(db.collection('payments').doc(), {
+        uid: req.uid,
+        kind: 'premium_cancel',
+        previousPlan: u.premiumPlan ?? null,
+        simulated: true,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+    res.json({ ok: true });
+  }),
+);
+
+// POST /gyms/sponsor { gymId, days }
+router.post(
+  '/gyms/sponsor',
+  route(async (req, res) => {
+    const { gymId, days } = req.body || {};
+    const price = SPONSOR[days];
+    if (!price || typeof gymId !== 'string' || gymId.includes('/')) throw new HttpError(400, 'Invalid sponsorship request.');
+    const ref = db.doc(`gyms/${gymId}`);
+    const until = await db.runTransaction(async (tx) => {
+      const g = (await tx.get(ref)).data();
+      if (!g) throw new HttpError(404, 'Gym not found.');
+      if (g.ownerId !== req.uid) throw new HttpError(403, 'Only the gym owner can sponsor this listing.');
+      if (!g.verified) throw new HttpError(409, 'Your gym must be verified before it can be sponsored.');
+      const current = g.sponsoredUntil?.toDate?.();
+      const start = current && current > new Date() ? current : new Date();
+      const end = addDays(start, days);
+      tx.update(ref, { sponsored: true, sponsoredUntil: Timestamp.fromDate(end) });
+      tx.set(db.collection('payments').doc(), {
+        uid: req.uid,
+        kind: 'sponsor',
+        gymId,
+        days,
+        amountEgp: price,
+        simulated: true,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      return end;
+    });
+    res.json({ ok: true, sponsoredUntil: until.toISOString() });
+  }),
+);
+
+// POST /reviews { coachingId, rating, comment }
+router.post(
+  '/reviews',
+  route(async (req, res) => {
+    const { coachingId, rating, comment } = req.body || {};
+    if (typeof coachingId !== 'string' || coachingId.includes('/')) throw new HttpError(400, 'Invalid coaching.');
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new HttpError(400, 'Rating must be 1–5.');
+    if (typeof comment !== 'string' || comment.trim().length < 10 || comment.length > 600) {
+      throw new HttpError(400, 'Comment must be 10–600 characters.');
+    }
+
+    const cRef = db.doc(`coachings/${coachingId}`);
+    const ptId = await db.runTransaction(async (tx) => {
+      const c = (await tx.get(cRef)).data();
+      if (!c) throw new HttpError(404, 'Coaching not found.');
+      if (c.memberId !== req.uid) throw new HttpError(403, 'Only the client can review this coaching.');
+      if (c.status !== 'completed') throw new HttpError(409, 'You can review only after the coaching is completed.');
+      if (c.reviewed) throw new HttpError(409, 'You already reviewed this coaching.');
+
+      const ptRef = db.doc(`pts/${c.ptId}`);
+      const pt = (await tx.get(ptRef)).data() || {};
+      const count = pt.reviewCount || 0;
+      const avg = pt.rating || 0;
+      const newCount = count + 1;
+      const newAvg = Math.round(((avg * count + rating) / newCount) * 100) / 100;
+
+      tx.set(ptRef.collection('reviews').doc(coachingId), {
+        memberId: req.uid,
+        memberName: c.memberName,
+        rating,
+        comment: comment.trim(),
+        coachingId,
+        verified: true,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      tx.update(ptRef, { rating: newAvg, reviewCount: newCount });
+      tx.update(cRef, {
+        reviewed: true,
+        updatedAt: FieldValue.serverTimestamp(),
+        events: FieldValue.arrayUnion({ status: 'reviewed', by: req.uid, note: `${rating}★`, at: Timestamp.now() }),
+      });
+      return c.ptId;
+    });
+
+    sendToUser(ptId, {
+      title: 'New review ⭐',
+      body: `${req.profile.name} rated you ${rating}/5.`,
+      data: { type: 'review', route: `/trainers/${ptId}` },
+    }).catch((e) => console.warn('review push failed', e.message));
+    res.json({ ok: true });
+  }),
+);
+
+// POST /profile/sync { name?, photoUrl? }
+// Fans out updated name/photo to all denormalized documents for this user.
+router.post(
+  '/profile/sync',
+  route(async (req, res) => {
+    const uid = req.uid;
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : null;
+    const photoUrl = typeof req.body?.photoUrl === 'string' ? req.body.photoUrl : null;
+    if (!name && !photoUrl) return res.json({ ok: true, updated: 0 });
+
+    const ops = [];
+    const queue = (ref, data) => {
+      if (Object.keys(data).length) ops.push([ref, data]);
+    };
+
+    // 1. Public PT profile
+    if (req.profile.role === 'pt') {
+      queue(db.doc(`pts/${uid}`), {
+        ...(name ? { name } : {}),
+        ...(photoUrl ? { photoUrl } : {}),
+      });
+    }
+
+    // 2. Gym membership record (if member belongs to a gym)
+    if (req.profile.gymId) {
+      const memRef = db.doc(`gyms/${req.profile.gymId}/members/${uid}`);
+      if ((await memRef.get()).exists) {
+        queue(memRef, {
+          ...(name ? { name } : {}),
+          ...(photoUrl ? { photoUrl } : {}),
+        });
+      }
+    }
+
+    // 3. All chat threads this user participates in
+    const chatsSnap = await db.collection('chats').where('participants', 'array-contains', uid).get();
+    for (const doc of chatsSnap.docs) {
+      queue(doc.ref, {
+        ...(name ? { [`names.${uid}`]: name } : {}),
+        ...(photoUrl ? { [`photos.${uid}`]: photoUrl } : {}),
+      });
+    }
+
+    // 4. All coaching documents this user participates in
+    const coachingsSnap = await db.collection('coachings').where('participants', 'array-contains', uid).get();
+    for (const doc of coachingsSnap.docs) {
+      const c = doc.data();
+      if (c.memberId === uid) {
+        queue(doc.ref, {
+          ...(name ? { memberName: name } : {}),
+          ...(photoUrl ? { memberPhoto: photoUrl } : {}),
+        });
+      } else if (c.ptId === uid) {
+        queue(doc.ref, {
+          ...(name ? { ptName: name } : {}),
+          ...(photoUrl ? { ptPhoto: photoUrl } : {}),
+        });
+      }
+    }
+
+    // 5. PT gym affiliations
+    if (req.profile.role === 'pt' && name) {
+      const affSnap = await db.collection('affiliations').where('ptId', '==', uid).get();
+      for (const doc of affSnap.docs) {
+        queue(doc.ref, { ptName: name });
+      }
+    }
+
+    // Commit in chunks of 450 (Firestore batch limit is 500)
+    for (let i = 0; i < ops.length; i += 450) {
+      const batch = db.batch();
+      for (const [ref, data] of ops.slice(i, i + 450)) batch.update(ref, data);
+      await batch.commit();
+    }
+
+    res.json({ ok: true, updated: ops.length });
+  }),
+);
+
+export default router;
+</file>
+
 <file path="lib/core/constants.dart">
 /// App-wide configuration and fixed option lists.
 class AppConfig {
@@ -12406,6 +10639,1406 @@ GoRouter buildRouter(SessionProvider session) => GoRouter(
     );
 </file>
 
+<file path="lib/models/app_user.dart">
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import 'parse.dart';
+
+enum UserRole { member, pt, owner, admin }
+
+extension UserRoleX on UserRole {
+  String get label => switch (this) {
+        UserRole.member => 'Member',
+        UserRole.pt => 'Personal trainer',
+        UserRole.owner => 'Gym owner',
+        UserRole.admin => 'Admin',
+      };
+
+  static UserRole parse(String? s) =>
+      UserRole.values.firstWhere((r) => r.name == s, orElse: () => UserRole.member);
+}
+
+/// The private profile stored at users/{uid}. Only the owner (and the backend)
+/// can read or write it. Fields like role, isPremium and aiUsage are locked by
+/// security rules and only changed by the backend.
+class AppUser {
+  final String uid;
+  final String name;
+  final String email;
+  final UserRole role;
+  final String? photoUrl;
+  final String? phone;
+  final String goal; // fat_loss | muscle_gain | maintenance
+  final String? gymId;
+  final String? gymName;
+  final String? gymTier;
+  final bool isPremium;
+  final DateTime? premiumUntil;
+  final String? premiumPlan; // monthly | yearly
+  final int scansUsed;
+  final int progressUsed;
+  final DateTime? createdAt;
+
+  const AppUser({
+    required this.uid,
+    required this.name,
+    required this.email,
+    required this.role,
+    this.photoUrl,
+    this.phone,
+    this.goal = 'fat_loss',
+    this.gymId,
+    this.gymName,
+    this.gymTier,
+    this.isPremium = false,
+    this.premiumUntil,
+    this.premiumPlan,
+    this.scansUsed = 0,
+    this.progressUsed = 0,
+    this.createdAt,
+  });
+
+  bool get isMember => role == UserRole.member;
+  bool get isPt => role == UserRole.pt;
+  bool get isOwner => role == UserRole.owner;
+  bool get isAdmin => role == UserRole.admin;
+
+  String get initials {
+    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) return parts.first[0].toUpperCase();
+    return (parts.first[0] + parts.last[0]).toUpperCase();
+  }
+
+  factory AppUser.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = doc.data() ?? {};
+    final usage = asMap(d['aiUsage']);
+    return AppUser(
+      uid: doc.id,
+      name: d['name'] ?? '',
+      email: d['email'] ?? '',
+      role: UserRoleX.parse(d['role']),
+      photoUrl: d['photoUrl'],
+      phone: d['phone'],
+      goal: d['goal'] ?? 'fat_loss',
+      gymId: d['gymId'],
+      gymName: d['gymName'],
+      gymTier: d['gymTier'],
+      isPremium: d['isPremium'] == true,
+      premiumUntil: asDate(d['premiumUntil']),
+      premiumPlan: d['premiumPlan'],
+      scansUsed: asInt(usage['scans']),
+      progressUsed: asInt(usage['progress']),
+      createdAt: asDate(d['createdAt']),
+    );
+  }
+}
+</file>
+
+<file path="lib/screens/auth/login_screen.dart">
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/live_data.dart';
+import '../../core/validators.dart';
+import '../../core/widgets/common.dart';
+import '../../services/auth_service.dart';
+import 'splash_screen.dart';
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final _form = GlobalKey<FormState>();
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _busy = false;
+  bool _obscure = true;
+  String? _error;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!_form.currentState!.validate()) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await context.read<AuthService>().login(_email.text, _password.text);
+      // The router redirects automatically once the session updates.
+    } catch (e) {
+      if (mounted) setState(() => _error = friendlyError(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _forgot() async {
+    final err = Validators.email(_email.text);
+    if (err != null) {
+      showSnack(context, 'Enter your email above first', error: true);
+      return;
+    }
+    try {
+      await context.read<AuthService>().sendPasswordReset(_email.text);
+      if (mounted) showSnack(context, 'Password reset email sent');
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Form(
+                key: _form,
+                child: AutofillGroup(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    const Center(child: FitLinkLogo(height: 100)),
+                    const SizedBox(height: 32),
+                    Text('Welcome back', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 6),
+                    Text('Find gyms, hire coaches and understand your InBody results.',
+                        style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                    const SizedBox(height: 28),
+                    TextFormField(
+                      controller: _email,
+                      keyboardType: TextInputType.emailAddress,
+                      autofillHints: const [AutofillHints.email],
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(labelText: 'Email', prefixIcon: Icon(Icons.mail_outline)),
+                      validator: Validators.email,
+                    ),
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: _password,
+                      obscureText: _obscure,
+                      autofillHints: const [AutofillHints.password],
+                      onFieldSubmitted: (_) => _submit(),
+                      decoration: InputDecoration(
+                        labelText: 'Password',
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        suffixIcon: IconButton(
+                          icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                          onPressed: () => setState(() => _obscure = !_obscure),
+                        ),
+                      ),
+                      validator: (v) => (v == null || v.isEmpty) ? 'Password is required' : null,
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(onPressed: _forgot, child: const Text('Forgot password?')),
+                    ),
+                    if (_error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                      ),
+                    BusyButton(label: 'Log in', onPressed: _submit, busy: _busy),
+                    const SizedBox(height: 16),
+                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      const Text('New to FitLink?'),
+                      TextButton(onPressed: () => context.go('/register'), child: const Text('Create an account')),
+                    ]),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+</file>
+
+<file path="lib/screens/auth/splash_screen.dart">
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/live_data.dart';
+// import '../../core/theme.dart';
+import '../../providers/session_provider.dart';
+
+class SplashScreen extends StatefulWidget {
+  const SplashScreen({super.key});
+
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen> {
+  bool _slow = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(seconds: 8), () {
+      if (mounted) setState(() => _slow = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = context.watch<SessionProvider>();
+    final scheme = Theme.of(context).colorScheme;
+
+    return Scaffold(
+      body: Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const FitLinkLogo(height: 110),
+          const SizedBox(height: 28),
+          SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(color: scheme.primary, strokeWidth: 2.5),
+          ),
+          if (session.profileError != null || _slow) ...[
+            const SizedBox(height: 24),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 32),
+              child: Text(
+                session.profileError != null
+                    ? friendlyError(session.profileError)
+                    : 'Still loading your profile…',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+            ),
+            if (session.isSignedIn)
+              TextButton(
+                onPressed: () => session.signOut(),
+                child: const Text('Sign out'),
+              ),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+class FitLinkLogo extends StatelessWidget {
+  const FitLinkLogo({super.key, this.height = 80, this.isDark});
+  final double height;
+  final bool? isDark;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = isDark ?? Theme.of(context).brightness == Brightness.dark;
+    return Image.asset(
+      dark
+          ? 'assets/images/fitlink_logo_dark.png'
+          : 'assets/images/fitlink_logo_light.png',
+      height: height,
+      fit: BoxFit.contain,
+    );
+  }
+}
+</file>
+
+<file path="lib/screens/chat/chat_screen.dart">
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/constants.dart';
+import '../../core/live_data.dart';
+import '../../core/theme.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
+import '../../models/chat.dart';
+import '../../models/coaching.dart';
+import '../../providers/session_provider.dart';
+import '../../repositories/chat_repository.dart';
+import '../../repositories/coaching_repository.dart';
+import '../../services/api_service.dart';
+import '../../services/cache_service.dart';
+import '../../services/notification_service.dart';
+import '../../services/storage_service.dart';
+import '../coaching/coaching_widgets.dart';
+
+/// Real-time one-to-one chat. Messages stream from Firestore; the unsent text
+/// is kept as a draft in SharedPreferences.
+class ChatScreen extends StatelessWidget {
+  const ChatScreen({super.key, required this.chatId});
+  final String chatId;
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = context.read<ChatRepository>();
+    return MultiProvider(
+      providers: [
+        StreamProvider<LiveData<List<ChatMessage>>>(
+          initialData: const LiveData.loading(),
+          create: (_) => repo.watchMessages(chatId).asLive(),
+        ),
+        StreamProvider<ChatThread?>(
+          initialData: null,
+          create: (_) => repo.watchThread(chatId),
+          catchError: (_, __) => null,
+        ),
+      ],
+      child: _ChatView(chatId: chatId),
+    );
+  }
+}
+
+class _ChatView extends StatefulWidget {
+  const _ChatView({required this.chatId});
+  final String chatId;
+
+  @override
+  State<_ChatView> createState() => _ChatViewState();
+}
+
+class _ChatViewState extends State<_ChatView> {
+  final _input = TextEditingController();
+  late final CacheService _cache = context.read<CacheService>();
+  late final NotificationService _notifications = context.read<NotificationService>();
+  Timer? _draftTimer;
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _input.text = _cache.chatDraft(widget.chatId) ?? '';
+    _input.addListener(() {
+      _draftTimer?.cancel();
+      _draftTimer = Timer(const Duration(milliseconds: 400), () => _cache.saveChatDraft(widget.chatId, _input.text));
+      setState(() {});
+    });
+    _notifications.activeChatId = widget.chatId;
+  }
+
+  @override
+  void dispose() {
+    _draftTimer?.cancel();
+    _cache.saveChatDraft(widget.chatId, _input.text);
+    if (_notifications.activeChatId == widget.chatId) _notifications.activeChatId = null;
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sendText() async {
+    final text = _input.text.trim();
+    if (text.isEmpty) return;
+    final uid = context.read<SessionProvider>().uid!;
+    setState(() => _sending = true);
+    try {
+      await context.read<ChatRepository>().send(widget.chatId, senderId: uid, text: text);
+      _input.clear();
+      await _cache.saveChatDraft(widget.chatId, '');
+      if (mounted) {
+        context.read<ApiService>().notify(type: 'chat', refId: widget.chatId, preview: text);
+      }
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _sendImage(bool camera) async {
+    final uid = context.read<SessionProvider>().uid!;
+    final storage = context.read<StorageService>();
+    final chats = context.read<ChatRepository>();
+    final api = context.read<ApiService>();
+    try {
+      final file = await storage.pickImage(fromCamera: camera, maxWidth: 1280);
+      if (file == null) return;
+      setState(() => _sending = true);
+      final url = await storage.uploadImage('chats/${widget.chatId}/${StorageService.uniqueName()}', file);
+      await chats.send(widget.chatId, senderId: uid, type: MessageType.image, imageUrl: url);
+      api.notify(type: 'chat', refId: widget.chatId, preview: '📷 Photo');
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uid = context.watch<SessionProvider>().uid!;
+    final thread = context.watch<ChatThread?>();
+    final live = context.watch<LiveData<List<ChatMessage>>>();
+    final name = thread?.otherName(uid) ?? 'Chat';
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => goBack(context)),
+        titleSpacing: 0,
+        title: Row(children: [
+          UserAvatar(initials: initialsOf(name), url: thread?.otherPhoto(uid), radius: 18),
+          const SizedBox(width: 10),
+          Expanded(child: Text(name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17))),
+        ]),
+      ),
+      body: Column(children: [
+        Expanded(
+          child: LiveView<List<ChatMessage>>(
+            live: live,
+            isEmpty: (m) => m.isEmpty,
+            empty: const EmptyView(icon: Icons.waving_hand_outlined, title: 'Say hi 👋', message: 'Messages are private between you two.'),
+            builder: (msgs) => ListView.builder(
+              reverse: true,
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+              itemCount: msgs.length,
+              itemBuilder: (_, i) {
+                final m = msgs[i];
+                final showDate = i == msgs.length - 1 ||
+                    !_sameDay(m.createdAt, msgs[i + 1].createdAt);
+                return Column(children: [
+                  if (showDate && m.createdAt != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Text(DateFormat.yMMMd().format(m.createdAt!),
+                          style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                    ),
+                  _Bubble(m: m, mine: m.senderId == uid),
+                ]);
+              },
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+            child: Row(children: [
+              PopupMenuButton<bool>(
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                onSelected: _sendImage,
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: true, child: Text('Take photo')),
+                  PopupMenuItem(value: false, child: Text('Choose from gallery')),
+                ],
+              ),
+              Expanded(
+                child: TextField(
+                  controller: _input,
+                  minLines: 1,
+                  maxLines: 4,
+                  maxLength: 2000,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(hintText: 'Write a message', counterText: ''),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 48,
+                child: FilledButton(
+                  onPressed: _sending || _input.text.trim().isEmpty ? null : _sendText,
+                  style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
+                  child: _sending
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Text('Send'),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  static bool _sameDay(DateTime? a, DateTime? b) =>
+      a != null && b != null && a.year == b.year && a.month == b.month && a.day == b.day;
+}
+
+class _Bubble extends StatelessWidget {
+  const _Bubble({required this.m, required this.mine});
+  final ChatMessage m;
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final maxW = MediaQuery.sizeOf(context).width * 0.75;
+    Widget content;
+    switch (m.type) {
+      case MessageType.image:
+        content = ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: GestureDetector(
+            onTap: () => showDialog(
+              context: context,
+              builder: (_) => Dialog(child: InteractiveViewer(child: Image.network(AppConfig.mediaUrl(m.imageUrl) ?? ''))),
+            ),
+            child: Image.network(AppConfig.mediaUrl(m.imageUrl) ?? '', width: 220, height: 220, fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const SizedBox(width: 220, height: 120, child: Icon(Icons.broken_image))),
+          ),
+        );
+      case MessageType.scan:
+        content = InkWell(
+          onTap: () => context.push('/scan/${m.payload['memberId']}/${m.payload['scanId']}'),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(color: AppColors.lime, borderRadius: BorderRadius.circular(14)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.monitor_weight_outlined, size: 18, color: AppColors.ink),
+                SizedBox(width: 6),
+                Text('InBody scan attached', style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.ink)),
+              ]),
+              if ('${m.payload['headline'] ?? ''}'.isNotEmpty)
+                Text('${m.payload['headline']}', style: const TextStyle(color: AppColors.ink, fontSize: 13)),
+              const Text('Tap to view', style: TextStyle(color: AppColors.ink, fontSize: 12)),
+            ]),
+          ),
+        );
+      case MessageType.proposal:
+        content = _ProposalBubble(m: m);
+      case MessageType.text:
+        content = Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: mine ? AppColors.ink : scheme.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: mine ? null : Border.all(color: scheme.outline),
+          ),
+          child: Text(m.text, style: TextStyle(color: mine ? Colors.white : scheme.onSurface, height: 1.35)),
+        );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: m.type == MessageType.proposal ? maxW * 1.2 : maxW),
+            child: Column(
+              crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              children: [
+                content,
+                if (m.createdAt != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, left: 4, right: 4),
+                    child: Text(DateFormat.jm().format(m.createdAt!),
+                        style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant)),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Proposal card inside the chat. The member can accept or counter directly
+/// while the coaching is still in the "proposed" state.
+class _ProposalBubble extends StatelessWidget {
+  const _ProposalBubble({required this.m});
+  final ChatMessage m;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = m.payload;
+    final coachingId = '${p['coachingId'] ?? ''}';
+    final user = context.watch<SessionProvider>().user!;
+    final coaching = context.watch<LiveData<List<Coaching>>>().data?.where((c) => c.id == coachingId).firstOrNull;
+    final proposal = PlanProposal(
+      title: '${p['title'] ?? 'Plan'}',
+      durationWeeks: (p['durationWeeks'] as num?)?.toInt() ?? 0,
+      sessionsPerWeek: (p['sessionsPerWeek'] as num?)?.toInt() ?? 0,
+      price: (p['price'] as num?)?.toInt() ?? 0,
+      nutrition: p['nutrition'] == true ? const NutritionTargets(calories: 0, proteinG: 0, waterL: 0) : null,
+    );
+    final canAnswer = coaching != null &&
+        coaching.status == CoachingStatus.proposed &&
+        coaching.memberId == user.uid &&
+        coaching.proposal?.title == proposal.title;
+
+    return ProposalCard(
+      proposal: proposal,
+      actions: canAnswer
+          ? Row(children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => context.push('/coaching/$coachingId/counter'),
+                  child: const Text('Counter'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  onPressed: () async {
+                    if (proposal.price > 0) {
+                      final paid = await showPaymentCheckout(
+                        context,
+                        title: '${proposal.title} (${proposal.durationWeeks} weeks)',
+                        price: proposal.price,
+                      );
+                      if (!paid || !context.mounted) return;
+                    }
+                    try {
+                      await context.read<CoachingRepository>().acceptProposal(coachingId, user);
+                      if (context.mounted) {
+                        context.read<ApiService>().notify(type: 'coaching', refId: coachingId);
+                        showSnack(context, 'Plan accepted 💪');
+                      }
+                    } catch (e) {
+                      if (context.mounted) showSnack(context, friendlyError(e), error: true);
+                    }
+                  },
+                  child: const Text('Accept'),
+                ),
+              ),
+            ])
+          : SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: () => context.push('/coaching/$coachingId'),
+                child: Text(coaching == null ? 'View' : coaching.status.label),
+              ),
+            ),
+    );
+  }
+}
+</file>
+
+<file path="lib/screens/coaching/coaching_detail_screen.dart">
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/constants.dart';
+import '../../core/live_data.dart';
+import '../../core/theme.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
+import '../../logic/coaching_flow.dart';
+import '../../models/app_user.dart';
+import '../../models/coaching.dart';
+import '../../models/scan.dart';
+import '../../providers/session_provider.dart';
+import '../../repositories/chat_repository.dart';
+import '../../repositories/coaching_repository.dart';
+import '../../repositories/scan_repository.dart';
+import '../../services/api_service.dart';
+import '../gyms/gym_detail_screen.dart' show promptText;
+import 'coaching_widgets.dart';
+
+/// The shared screen for one member↔PT coaching. Both sides watch the same
+/// Firestore document, so every action updates the other screen instantly.
+class CoachingDetailScreen extends StatelessWidget {
+  const CoachingDetailScreen({super.key, required this.coachingId});
+  final String coachingId;
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamProvider<LiveData<Coaching?>>(
+      initialData: const LiveData.loading(),
+      create: (c) => c.read<CoachingRepository>().watch(coachingId).asLive(),
+      child: Consumer<LiveData<Coaching?>>(builder: (context, live, _) {
+        if (live.error != null) return Scaffold(appBar: AppBar(), body: ErrorView(error: live.error));
+        if (live.loading) return Scaffold(appBar: AppBar(), body: const LoadingView());
+        if (live.data == null) {
+          return Scaffold(appBar: AppBar(), body: const EmptyView(icon: Icons.search_off, title: 'Coaching not found'));
+        }
+        return _CoachingView(c: live.data!);
+      }),
+    );
+  }
+}
+
+class _CoachingView extends StatefulWidget {
+  const _CoachingView({required this.c});
+  final Coaching c;
+
+  @override
+  State<_CoachingView> createState() => _CoachingViewState();
+}
+
+class _CoachingViewState extends State<_CoachingView> {
+  bool _busy = false;
+  Coaching get c => widget.c;
+
+  Future<void> _run(Future<void> Function() action, String success) async {
+    setState(() => _busy = true);
+    try {
+      await action();
+      if (!mounted) return;
+      context.read<ApiService>().notify(type: 'coaching', refId: c.id);
+      showSnack(context, success);
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openChat(AppUser me) async {
+    final otherId = c.otherId(me.uid);
+    final id = await context.read<ChatRepository>().openThread(
+          meId: me.uid,
+          meName: me.name,
+          mePhoto: me.photoUrl,
+          otherId: otherId,
+          otherName: c.otherName(me.uid),
+          otherPhoto: c.otherPhoto(me.uid),
+        );
+    if (mounted) context.push('/chat/$id');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final me = context.watch<SessionProvider>().user!;
+    final isPt = me.uid == c.ptId;
+    final repo = context.read<CoachingRepository>();
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => goBack(context)),
+        title: Text(c.otherName(me.uid), style: const TextStyle(fontSize: 18)),
+        actions: [
+          IconButton(tooltip: 'Chat', icon: const Icon(Icons.chat_bubble_outline), onPressed: () => _openChat(me)),
+        ],
+      ),
+      body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
+        AppCard(
+          child: Row(children: [
+            UserAvatar(initials: initialsOf(c.otherName(me.uid)), url: c.otherPhoto(me.uid), radius: 26),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(isPt ? 'Client' : 'Coach', style: TextStyle(color: muted, fontSize: 12)),
+                Text(c.otherName(me.uid), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                Text(
+                  '${AppConfig.goals[c.goal] ?? c.goal} · ${c.level} · ${c.mode == 'online' ? 'Online' : 'In gym'}',
+                  style: TextStyle(color: muted, fontSize: 13),
+                ),
+              ]),
+            ),
+            StatusChip(c.status),
+          ]),
+        ),
+        if (c.message.isNotEmpty) ...[
+          const SectionHeader('Request message'),
+          AppCard(child: Text(c.message)),
+        ],
+        if (c.status == CoachingStatus.active && c.proposal != null) _ProgressCard(c: c),
+        if (c.proposal != null) ...[
+          SectionHeader(c.status == CoachingStatus.active || c.status == CoachingStatus.completed ? 'Agreed plan' : 'Proposal'),
+          ProposalCard(proposal: c.proposal!),
+          const SizedBox(height: 8),
+          _PlanDetails(p: c.proposal!),
+        ],
+        if (c.counter != null && c.status == CoachingStatus.countered) ...[
+          const SectionHeader('Counter offer from client'),
+          AppCard(
+            color: AppColors.warning.withValues(alpha: 0.08),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (c.counter!.durationWeeks != null) Text('Duration: ${c.counter!.durationWeeks} weeks'),
+              if (c.counter!.price != null) Text('Price: ${egp(c.counter!.price!)}'),
+              if (c.counter!.notes.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(c.counter!.notes)),
+            ]),
+          ),
+        ],
+        if (isPt && c.sharedScanIds.isNotEmpty) _SharedScans(c: c),
+        const SectionHeader('Timeline'),
+        for (final e in c.events.reversed)
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.radio_button_checked, size: 18),
+            title: Text(
+              '${CoachingStatusX.parse(e.status).label} by ${e.by == c.ptId ? c.ptName : c.memberName}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text([
+              if (e.at != null) DateFormat.MMMd().add_jm().format(e.at!),
+              if (e.note.isNotEmpty) e.note,
+            ].join(' · ')),
+          ),
+      ]),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: _busy ? const LinearProgressIndicator() : _actions(context, me, isPt, repo),
+        ),
+      ),
+    );
+  }
+
+  Widget _actions(BuildContext context, AppUser me, bool isPt, CoachingRepository repo) {
+    final buttons = <Widget>[];
+    void add(Widget w) => buttons.add(Expanded(child: w));
+
+    if (isPt) {
+      switch (c.status) {
+        case CoachingStatus.requested:
+          add(OutlinedButton(
+            onPressed: () async {
+              final reason = await promptText(context, title: 'Decline request', hint: 'Optional reason', ok: 'Decline');
+              if (reason != null) await _run(() => repo.decline(c.id, me, reason), 'Request declined');
+            },
+            child: const Text('Decline'),
+          ));
+          add(FilledButton(onPressed: () => _run(() => repo.accept(c.id, me), 'Request accepted'), child: const Text('Accept')));
+        case CoachingStatus.accepted:
+          add(FilledButton.icon(
+            icon: const Icon(Icons.edit_note),
+            onPressed: () => context.push('/coaching/${c.id}/propose'),
+            label: const Text('Send plan proposal'),
+          ));
+        case CoachingStatus.proposed:
+          add(OutlinedButton(onPressed: () => context.push('/coaching/${c.id}/propose'), child: const Text('Revise proposal')));
+        case CoachingStatus.countered:
+          add(OutlinedButton(onPressed: () => context.push('/coaching/${c.id}/propose'), child: const Text('Revise')));
+          add(FilledButton(onPressed: () => _run(() => repo.acceptCounter(c.id, me), 'Counter accepted – plan is active'), child: const Text('Accept counter')));
+        case CoachingStatus.active:
+          add(FilledButton(
+            onPressed: () async {
+              if (await confirm(context, title: 'Complete coaching?', message: 'The client will be asked to leave a review.', ok: 'Complete')) {
+                await _run(() => repo.complete(c.id, me), 'Coaching marked as completed');
+              }
+            },
+            child: const Text('Mark as completed'),
+          ));
+        default:
+          break;
+      }
+    } else {
+      switch (c.status) {
+        case CoachingStatus.requested:
+        case CoachingStatus.accepted:
+        case CoachingStatus.countered:
+          add(OutlinedButton(
+            onPressed: () async {
+              if (await confirm(context, title: 'Cancel request?', message: 'Your coach will be notified.', danger: true, ok: 'Cancel request')) {
+                await _run(() => repo.cancel(c.id, me), 'Request cancelled');
+              }
+            },
+            child: const Text('Cancel request'),
+          ));
+        case CoachingStatus.proposed:
+          add(OutlinedButton(
+            onPressed: () => context.push('/coaching/${c.id}/counter'),
+            child: const Text('Counter'),
+          ));
+          add(FilledButton(
+            onPressed: () async {
+              final p = c.proposal;
+              if (p == null) return;
+              if (p.price > 0) {
+                final paid = await showPaymentCheckout(
+                  context,
+                  title: '${p.title} (${p.durationWeeks} weeks)',
+                  price: p.price,
+                );
+                if (!paid || !mounted) return;
+              }
+              await _run(() => repo.acceptProposal(c.id, me), 'Plan accepted – let\'s go! 💪');
+            },
+            child: const Text('Accept'),
+          ));
+        case CoachingStatus.active:
+          add(OutlinedButton.icon(
+            icon: const Icon(Icons.monitor_weight_outlined),
+            onPressed: () => context.go('/home?tab=inbody'),
+            label: const Text('Share InBody'),
+          ));
+          add(FilledButton(onPressed: () => context.go('/home?tab=plans'), child: const Text('Open plan')));
+        case CoachingStatus.completed:
+          if (CoachingFlow.canReview(c, me.uid)) {
+            add(FilledButton.icon(
+              icon: const Icon(Icons.star_outline),
+              onPressed: () => context.push('/coaching/${c.id}/review'),
+              label: const Text('Leave a review'),
+            ));
+          }
+        default:
+          break;
+      }
+    }
+    if (buttons.isEmpty) {
+      return Text(
+        switch (c.status) {
+          CoachingStatus.proposed when isPt => 'Waiting for the client to respond…',
+          CoachingStatus.completed => c.reviewed ? 'Completed and reviewed. Thank you!' : 'Completed.',
+          CoachingStatus.declined => 'This request was declined.',
+          CoachingStatus.cancelled => 'This request was cancelled.',
+          _ => 'Waiting for your coach…',
+        },
+        textAlign: TextAlign.center,
+      );
+    }
+    return Row(children: [
+      for (var i = 0; i < buttons.length; i++) ...[if (i > 0) const SizedBox(width: 10), buttons[i]],
+    ]);
+  }
+}
+
+class _ProgressCard extends StatelessWidget {
+  const _ProgressCard({required this.c});
+  final Coaching c;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = c.proposal!.totalSessions;
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: DarkCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('PROGRESS', style: TextStyle(color: AppColors.lime, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1)),
+          const SizedBox(height: 8),
+          LinearProgressIndicator(
+            value: total == 0 ? 0 : (c.sessionsDone / total).clamp(0, 1).toDouble(),
+            minHeight: 8,
+            color: AppColors.lime,
+            backgroundColor: Colors.white24,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          const SizedBox(height: 8),
+          Text('Week ${c.currentWeek} of ${c.proposal!.durationWeeks} · ${c.sessionsDone} of $total sessions done',
+              style: const TextStyle(color: Colors.white70)),
+        ]),
+      ),
+    );
+  }
+}
+
+class _PlanDetails extends StatelessWidget {
+  const _PlanDetails({required this.p});
+  final PlanProposal p;
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: const Text('Plan details', style: TextStyle(fontWeight: FontWeight.w700)),
+        children: [
+          for (final d in p.workoutDays)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(backgroundColor: AppColors.limeSoft, child: Text(d.day, style: const TextStyle(fontSize: 12, color: AppColors.ink))),
+              title: Text('${d.title} · ${d.minutes} min'),
+              subtitle: Text(d.exercises.join(', ')),
+            ),
+          if (p.nutrition != null)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.restaurant_outlined),
+              title: Text('${p.nutrition!.calories} kcal · ${p.nutrition!.proteinG} g protein · ${fmtNum(p.nutrition!.waterL)} L water'),
+              subtitle: p.nutrition!.notes.isEmpty ? null : Text(p.nutrition!.notes),
+            ),
+          if (p.notes.isNotEmpty)
+            ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.notes), title: Text(p.notes)),
+        ],
+      );
+}
+
+/// Scans the client explicitly shared with this PT (security rules enforce it).
+class _SharedScans extends StatelessWidget {
+  const _SharedScans({required this.c});
+  final Coaching c;
+
+  @override
+  Widget build(BuildContext context) {
+    final me = context.read<SessionProvider>().uid!;
+    return StreamBuilder<List<Scan>>(
+      stream: context.read<ScanRepository>().watchSharedWith(c.memberId, me),
+      builder: (context, snap) {
+        final scans = snap.data ?? const <Scan>[];
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const SectionHeader('Shared InBody scans'),
+          if (snap.hasError) Text(friendlyError(snap.error)),
+          if (!snap.hasData && !snap.hasError) const LinearProgressIndicator(),
+          for (final s in scans)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: AppCard(
+                onTap: () => context.push('/scan/${c.memberId}/${s.id}'),
+                child: Row(children: [
+                  const Icon(Icons.monitor_weight_outlined),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      '${DateFormat.yMMMd().format(s.scanDate)} · '
+                      '${s['percentBodyFat'] != null ? '${fmtNum(s['percentBodyFat']!)}% fat' : ''}'
+                      '${s['skeletalMuscleMass'] != null ? ' · ${fmtNum(s['skeletalMuscleMass']!)} kg muscle' : ''}',
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right),
+                ]),
+              ),
+            ),
+        ]);
+      },
+    );
+  }
+}
+</file>
+
+<file path="lib/screens/gyms/gym_detail_screen.dart">
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:go_router/go_router.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/live_data.dart';
+import '../../core/theme.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
+import '../../models/app_user.dart';
+import '../../models/gym.dart';
+import '../../models/pt_profile.dart';
+import '../../providers/gym_filter_provider.dart';
+import '../../providers/session_provider.dart';
+import '../../repositories/admin_repository.dart';
+import '../../repositories/gym_repository.dart';
+import '../../repositories/pt_repository.dart';
+import '../../repositories/user_repository.dart';
+import '../trainers/trainers_screen.dart';
+
+class GymDetailScreen extends StatelessWidget {
+  const GymDetailScreen({super.key, required this.gymId});
+  final String gymId;
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamProvider<LiveData<Gym?>>(
+      initialData: const LiveData.loading(),
+      create: (c) => c.read<GymRepository>().watchGym(gymId).asLive(),
+      child: Consumer<LiveData<Gym?>>(builder: (context, live, _) {
+        if (live.error != null) {
+          return Scaffold(appBar: AppBar(), body: ErrorView(error: live.error));
+        }
+        if (live.loading) return Scaffold(appBar: AppBar(), body: const LoadingView());
+        final gym = live.data;
+        if (gym == null) {
+          return Scaffold(
+            appBar: AppBar(),
+            body: const EmptyView(icon: Icons.storefront_outlined, title: 'Gym not found'),
+          );
+        }
+        return _GymDetail(gym: gym);
+      }),
+    );
+  }
+}
+
+class _GymDetail extends StatelessWidget {
+  const _GymDetail({required this.gym});
+  final Gym gym;
+
+  @override
+  Widget build(BuildContext context) {
+    final user = context.watch<SessionProvider>().user!;
+    final km = context.read<GymFilterProvider>().distanceTo(gym);
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final isMyGym = user.gymId == gym.id;
+    final isOwner = user.uid == gym.ownerId;
+
+    return Scaffold(
+      body: CustomScrollView(slivers: [
+        SliverAppBar(
+          pinned: true,
+          expandedHeight: 240,
+          leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => goBack(context)),
+          actions: [
+            if (isOwner)
+              IconButton(icon: const Icon(Icons.edit_outlined), onPressed: () => context.push('/owner/gym')),
+            if (!isOwner)
+              PopupMenuButton<String>(
+                onSelected: (_) => _report(context, user),
+                itemBuilder: (_) => const [PopupMenuItem(value: 'report', child: Text('Report listing'))],
+              ),
+          ],
+          flexibleSpace: FlexibleSpaceBar(
+            background: gym.photos.isEmpty
+                ? const NetImage(radius: 0, icon: Icons.storefront_outlined)
+                : PageView(children: [for (final p in gym.photos) NetImage(url: p, radius: 0)]),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          sliver: SliverList.list(children: [
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              if (gym.isSponsoredNow) const Tag('SPONSORED'),
+              if (gym.verified) const Tag('VERIFIED', icon: Icons.verified, color: AppColors.limeSoft, textColor: AppColors.ink),
+              if (isMyGym) const Tag('YOUR GYM', color: AppColors.ink, textColor: AppColors.lime),
+            ]),
+            const SizedBox(height: 8),
+            Text(gym.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 4),
+            Text(
+              [gym.area, '${km.toStringAsFixed(1)} km away', if (gym.openHours.isNotEmpty) gym.openHours].join(' · '),
+              style: TextStyle(color: muted),
+            ),
+            if (gym.description.isNotEmpty) ...[
+              const SectionHeader('About'),
+              Text(gym.description, style: const TextStyle(height: 1.45)),
+            ],
+            const SectionHeader('Membership tiers'),
+            if (gym.tiers.isEmpty) Text('No tiers listed yet.', style: TextStyle(color: muted)),
+            for (final t in gym.tiers) ...[
+              _TierCard(
+                tier: t,
+                current: isMyGym && user.gymTier == t.name,
+                onJoin: user.isMember ? () => _join(context, user, t) : null,
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (gym.facilities.isNotEmpty) ...[
+              const SectionHeader('Facilities'),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final f in gym.facilities) Chip(label: Text(f), avatar: const Icon(Icons.check, size: 16)),
+              ]),
+            ],
+            if (gym.policies.isNotEmpty) ...[
+              const SectionHeader('Policies'),
+              for (final p in gym.policies)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Padding(padding: EdgeInsets.only(top: 7), child: Icon(Icons.circle, size: 6)),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(p)),
+                  ]),
+                ),
+            ],
+            const SectionHeader('Location'),
+            if (gym.address.isNotEmpty) Text(gym.address, style: TextStyle(color: muted)),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: SizedBox(
+                height: 170,
+                child: FlutterMap(
+                  options: MapOptions(
+                    initialCenter: LatLng(gym.lat, gym.lng),
+                    initialZoom: 15,
+                    interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
+                  ),
+                  children: [
+                    TileLayer(
+                      urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'com.fitlink.app',
+                    ),
+                    MarkerLayer(markers: [
+                      Marker(
+                        point: LatLng(gym.lat, gym.lng),
+                        width: 40,
+                        height: 40,
+                        child: const Icon(Icons.location_on, size: 36, color: AppColors.ink),
+                      ),
+                    ]),
+                  ],
+                ),
+              ),
+            ),
+            _GymTrainers(gym: gym),
+            if (user.isPt) _AffiliationAction(gym: gym, user: user),
+            if (isMyGym && user.isMember) ...[
+              const SizedBox(height: 20),
+              OutlinedButton(
+                onPressed: () async {
+                  if (await confirm(context, title: 'Leave gym?', message: 'You will be removed from ${gym.name}.', danger: true, ok: 'Leave')) {
+                    if (context.mounted) await context.read<UserRepository>().leaveGym(user);
+                  }
+                },
+                child: const Text('Leave this gym'),
+              ),
+            ],
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _join(BuildContext context, AppUser user, GymTier tier) async {
+    final paid = await showPaymentCheckout(
+      context,
+      title: '${gym.name} · ${tier.name} (${tier.period})',
+      price: tier.price,
+    );
+    if (!paid || !context.mounted) return;
+    try {
+      await context.read<UserRepository>().joinGym(user, gym, tier);
+      if (context.mounted) showSnack(context, 'Welcome to ${gym.name}! 🎉');
+    } catch (e) {
+      if (context.mounted) showSnack(context, friendlyError(e), error: true);
+    }
+  }
+
+  Future<void> _report(BuildContext context, AppUser user) async {
+    final reason = await promptText(context, title: 'Report ${gym.name}', hint: 'What is wrong with this listing?');
+    if (reason == null || !context.mounted) return;
+    await context.read<AdminRepository>().submitReport(
+          reporterId: user.uid,
+          targetType: 'gym',
+          targetId: gym.id,
+          targetName: gym.name,
+          reason: reason,
+        );
+    if (context.mounted) showSnack(context, 'Thanks – our team will review it.');
+  }
+}
+
+class _TierCard extends StatelessWidget {
+  const _TierCard({required this.tier, required this.current, this.onJoin});
+  final GymTier tier;
+  final bool current;
+  final VoidCallback? onJoin;
+
+  @override
+  Widget build(BuildContext context) => AppCard(
+        highlighted: current,
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(tier.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              Text('${egp(tier.price)} / ${tier.period}', style: const TextStyle(fontWeight: FontWeight.w600)),
+              if (tier.perks.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(tier.perks.join(' · '),
+                    style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              ],
+            ]),
+          ),
+          if (current)
+            const Tag('CURRENT', color: AppColors.lime, textColor: AppColors.ink)
+          else if (onJoin != null)
+            FilledButton(
+              onPressed: onJoin,
+              style: FilledButton.styleFrom(minimumSize: const Size(70, 40)),
+              child: const Text('Join'),
+            ),
+        ]),
+      );
+}
+
+class _GymTrainers extends StatelessWidget {
+  const _GymTrainers({required this.gym});
+  final Gym gym;
+
+  @override
+  Widget build(BuildContext context) {
+    final pts = context.watch<LiveData<List<PtProfile>>>().data ?? const <PtProfile>[];
+    return StreamBuilder<Set<String>>(
+      stream: context.read<PtRepository>().watchApprovedPtIds(gym.id),
+      builder: (context, snap) {
+        final ids = snap.data ?? const <String>{};
+        final list = pts.where((p) => ids.contains(p.id)).toList();
+        if (list.isEmpty) return const SizedBox.shrink();
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const SectionHeader('Trainers at this gym'),
+          for (final p in list) ...[TrainerCard(pt: p), const SizedBox(height: 10)],
+        ]);
+      },
+    );
+  }
+}
+
+class _AffiliationAction extends StatelessWidget {
+  const _AffiliationAction({required this.gym, required this.user});
+  final Gym gym;
+  final AppUser user;
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = context.read<PtRepository>();
+    return StreamBuilder<List<Affiliation>>(
+      stream: repo.watchPtAffiliations(user.uid),
+      builder: (context, snap) {
+        final mine = (snap.data ?? const <Affiliation>[]).where((a) => a.gymId == gym.id).firstOrNull;
+        return Padding(
+          padding: const EdgeInsets.only(top: 20),
+          child: mine == null
+              ? FilledButton.icon(
+                  icon: const Icon(Icons.handshake_outlined),
+                  label: const Text('Request to coach at this gym'),
+                  onPressed: () async {
+                    try {
+                      await repo.requestAffiliation(ptId: user.uid, ptName: user.name, gym: gym);
+                      if (context.mounted) showSnack(context, 'Request sent to the gym owner');
+                    } catch (e) {
+                      if (context.mounted) showSnack(context, friendlyError(e), error: true);
+                    }
+                  },
+                )
+              : AppCard(
+                  child: Row(children: [
+                    Icon(mine.status == 'approved' ? Icons.verified : Icons.hourglass_top),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(switch (mine.status) {
+                        'approved' => 'You are listed as a trainer at this gym.',
+                        'rejected' => 'The gym declined your affiliation request.',
+                        _ => 'Affiliation request pending owner approval.',
+                      }),
+                    ),
+                  ]),
+                ),
+        );
+      },
+    );
+  }
+}
+
+/// Small dialog that asks for one line of text.
+Future<String?> promptText(BuildContext context, {required String title, String? hint, String ok = 'Send'}) {
+  final ctrl = TextEditingController();
+  return showDialog<String>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(title),
+      content: TextField(
+        controller: ctrl,
+        autofocus: true,
+        maxLines: 3,
+        maxLength: 300,
+        decoration: InputDecoration(hintText: hint),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () {
+            if (ctrl.text.trim().length >= 3) Navigator.pop(c, ctrl.text.trim());
+          },
+          child: Text(ok),
+        ),
+      ],
+    ),
+  );
+}
+</file>
+
 <file path="lib/screens/inbody/scan_confirm_screen.dart">
 import 'dart:io';
 
@@ -12607,6 +12240,397 @@ class _ScanConfirmScreenState extends State<ScanConfirmScreen> {
 }
 </file>
 
+<file path="lib/screens/profile/profile_screen.dart">
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/constants.dart';
+import '../../core/theme.dart';
+import '../../core/widgets/common.dart';
+import '../../models/app_user.dart';
+import '../../providers/session_provider.dart';
+import '../../providers/settings_provider.dart';
+
+class ProfileScreen extends StatelessWidget {
+  const ProfileScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final session = context.watch<SessionProvider>();
+    final user = session.user;
+    if (user == null) return const Scaffold(body: LoadingView());
+    final settings = context.watch<SettingsProvider>();
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => goBack(context)),
+        title: const Text('Profile'),
+        actions: [
+          TextButton.icon(
+            onPressed: () => context.push('/profile/edit'),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('Edit'),
+          ),
+        ],
+      ),
+      body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 32), children: [
+        Center(
+          child: Column(children: [
+            UserAvatar(initials: user.initials, url: user.photoUrl, radius: 46),
+            const SizedBox(height: 12),
+            Text(user.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+            Text(user.email, style: TextStyle(color: muted)),
+            const SizedBox(height: 8),
+            Wrap(spacing: 6, children: [
+              Tag(user.role.label.toUpperCase()),
+              if (user.isPremium) const Tag('PREMIUM', icon: Icons.workspace_premium, color: AppColors.lime, textColor: AppColors.ink),
+            ]),
+          ]),
+        ),
+        const SizedBox(height: 20),
+        if (user.isMember) ...[
+          AppCard(
+            child: Column(children: [
+              _Row(icon: Icons.flag_outlined, label: 'Goal', value: AppConfig.goals[user.goal] ?? user.goal),
+              const Divider(),
+              _Row(
+                icon: Icons.storefront_outlined,
+                label: 'Gym',
+                value: user.gymName == null ? 'Not a member yet' : '${user.gymName} · ${user.gymTier}',
+                onTap: user.gymId == null ? null : () => context.push('/gyms/${user.gymId}'),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 12),
+          user.isPremium
+              ? AppCard(
+                  child: _Row(
+                    icon: Icons.workspace_premium,
+                    label: 'Premium',
+                    value: user.premiumUntil == null
+                        ? 'Active · Manage plan'
+                        : 'Until ${DateFormat.yMMMd().format(user.premiumUntil!)} · Manage',
+                    onTap: () => context.push('/premium'),
+                  ),
+                )
+              : DarkCard(
+                  onTap: () => context.push('/premium'),
+                  child: const Row(children: [
+                    Icon(Icons.workspace_premium_outlined, color: AppColors.lime),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('Go Premium', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
+                        Text('Unlimited InBody analysis and progress reports',
+                            style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      ]),
+                    ),
+                    Icon(Icons.chevron_right, color: AppColors.lime),
+                  ]),
+                ),
+        ],
+        if (user.isPt)
+          AppCard(
+            child: Column(children: [
+              _Row(icon: Icons.badge_outlined, label: 'Trainer profile', value: 'Bio, prices, transformations', onTap: () => context.push('/pt/edit')),
+              const Divider(),
+              _Row(icon: Icons.visibility_outlined, label: 'Public view', value: 'See what members see', onTap: () => context.push('/trainers/${user.uid}')),
+            ]),
+          ),
+        if (user.isOwner)
+          AppCard(
+            child: _Row(icon: Icons.storefront_outlined, label: 'Gym listing', value: 'Edit tiers, photos, policies', onTap: () => context.push('/owner/gym')),
+          ),
+        const SectionHeader('Settings'),
+        AppCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Theme', style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<ThemeMode>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: ThemeMode.system, label: Text('System'), icon: Icon(Icons.brightness_auto)),
+                  ButtonSegment(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode_outlined)),
+                  ButtonSegment(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode_outlined)),
+                ],
+                selected: {settings.themeMode},
+                onSelectionChanged: (s) => settings.setThemeMode(s.first),
+              ),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 24),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.logout),
+          label: const Text('Log out'),
+          onPressed: () async {
+            if (await confirm(context, title: 'Log out?', message: 'You will need to sign in again.', ok: 'Log out')) {
+              await session.signOut();
+            }
+          },
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: Text(
+            'FitLink v1.0 · Member since ${user.createdAt == null ? '-' : DateFormat.yMMM().format(user.createdAt!)}',
+            style: TextStyle(fontSize: 12, color: muted),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+class _Row extends StatelessWidget {
+  const _Row({required this.icon, required this.label, required this.value, this.onTap});
+  final IconData icon;
+  final String label;
+  final String value;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(children: [
+            Icon(icon, size: 22),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text(value, style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              ]),
+            ),
+            if (onTap != null) const Icon(Icons.chevron_right),
+          ]),
+        ),
+      );
+}
+</file>
+
+<file path="lib/services/api_service.dart">
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:http/http.dart' as http;
+
+import '../core/constants.dart';
+
+class ApiException implements Exception {
+  final int status;
+  final String message;
+  final String? code;
+  const ApiException(this.status, this.message, [this.code]);
+
+  /// 402 = the free AI quota is used up and premium is required.
+  bool get needsPremium => status == 402;
+
+  @override
+  String toString() => message;
+}
+
+/// Client for the FitLink REST backend (backend/ folder).
+/// Every request carries the user's Firebase ID token, which the backend
+/// verifies before doing anything. The LLM key never touches the app.
+class ApiService {
+  ApiService({http.Client? client, String? baseUrl})
+      : _client = client ?? http.Client(),
+        baseUrl = baseUrl ?? AppConfig.backendUrl;
+
+  final http.Client _client;
+  final String baseUrl;
+
+  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body,
+      {Duration timeout = const Duration(seconds: 60)}) async {
+    final token = await FirebaseAuth.instance.currentUser?.getIdToken();
+    if (token == null) throw const ApiException(401, 'Please sign in again.');
+
+    http.Response res;
+    try {
+      res = await _client
+          .post(
+            Uri.parse('$baseUrl$path'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      throw const ApiException(408, 'The server took too long to respond. Please try again.');
+    } on SocketException {
+      throw const ApiException(0, 'Could not reach the FitLink server. Check your connection.');
+    } on http.ClientException {
+      throw const ApiException(0, 'Could not reach the FitLink server. Check your connection.');
+    }
+
+    Map<String, dynamic> data = {};
+    try {
+      if (res.body.isNotEmpty) data = Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    } on FormatException {
+      data = {};
+    }
+    if (res.statusCode >= 200 && res.statusCode < 300) return data;
+    throw ApiException(
+      res.statusCode,
+      (data['error'] as String?) ?? 'Request failed (${res.statusCode}).',
+      data['code'] as String?,
+    );
+  }
+
+  // ---------- AI ----------
+
+  /// Step 3 of the InBody pipeline: the multimodal LLM reads the sheet image
+  /// and returns strict JSON values (validated against a schema server-side).
+  Future<({Map<String, double?> values, DateTime? scanDate})> extractInBody(List<int> imageBytes) async {
+    final data = await _post('/ai/inbody/extract', {
+      'imageBase64': base64Encode(imageBytes),
+      'mimeType': 'image/jpeg',
+    }, timeout: const Duration(seconds: 90));
+    final raw = Map<String, dynamic>.from(data['values'] as Map? ?? {});
+    return (
+      values: raw.map((k, v) => MapEntry(k, v is num ? v.toDouble() : null)),
+      scanDate: DateTime.tryParse('${data['scanDate'] ?? ''}'),
+    );
+  }
+
+  /// Step 5: confirmed values + goal -> plain-language explanation.
+  Future<({String summary, List<String> nextSteps})> explainInBody(
+      Map<String, double> values, String goal) async {
+    final data = await _post('/ai/inbody/explain', {'values': values, 'goal': goal});
+    return (
+      summary: '${data['summary'] ?? ''}',
+      nextSteps: (data['nextSteps'] as List? ?? []).map((e) => '$e').toList(),
+    );
+  }
+
+  /// Progress narrative. Only computed deltas are sent, never raw scans.
+  Future<({String narrative, List<String> focus})> analyzeProgress(Map<String, dynamic> progress) async {
+    final data = await _post('/ai/inbody/progress', {'progress': progress});
+    return (
+      narrative: '${data['narrative'] ?? ''}',
+      focus: (data['focus'] as List? ?? []).map((e) => '$e').toList(),
+    );
+  }
+
+  // ---------- Notifications ----------
+
+  /// Asks the backend to push a notification to the *other* participant of a
+  /// coaching or chat. The backend checks the caller is a participant.
+  Future<void> notify({required String type, required String refId, String? preview}) async {
+    try {
+      await _post('/notify', {'type': type, 'refId': refId, if (preview != null) 'preview': preview},
+          timeout: const Duration(seconds: 15));
+    } catch (_) {
+      // Notifications are best-effort; never block the user flow on them.
+    }
+  }
+
+  // ---------- Media ----------
+
+  /// Uploads an image to the backend's media store and returns its relative URL.
+  Future<String> uploadImage(String path, List<int> bytes) async {
+    final data = await _post('/files/upload', {'path': path, 'imageBase64': base64Encode(bytes)},
+        timeout: const Duration(seconds: 90));
+    final url = data['url'];
+    if (url is! String || url.isEmpty) throw const ApiException(500, 'Upload failed.');
+    return url;
+  }
+
+  // ---------- Sensitive writes ----------
+
+  Future<DateTime?> activatePremium(String plan) async {
+    final data = await _post('/premium/activate', {'plan': plan});
+    return DateTime.tryParse('${data['premiumUntil'] ?? ''}');
+  }
+
+  Future<void> syncProfile({String? name, String? photoUrl}) => _post('/profile/sync', {
+      if (name != null) 'name': name.trim(),
+      if (photoUrl != null) 'photoUrl': photoUrl,
+    });
+
+  Future<void> cancelPremium() => _post('/premium/cancel', {});
+
+  Future<void> sponsorGym(String gymId, int days) => _post('/gyms/sponsor', {'gymId': gymId, 'days': days});
+
+  Future<void> submitReview({required String coachingId, required int rating, required String comment}) =>
+      _post('/reviews', {'coachingId': coachingId, 'rating': rating, 'comment': comment});
+}
+</file>
+
+<file path="pubspec.yaml">
+name: fitlink
+description: FitLink – connects gym-goers, personal trainers and gym owners in Egypt.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.9.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Firebase
+  firebase_core: ^4.0.0
+  firebase_auth: ^6.0.0
+  cloud_firestore: ^6.0.0
+  firebase_messaging: ^16.0.0
+
+  # State + navigation
+  provider: ^6.1.2
+  go_router: ^16.0.0
+
+  # Networking / backend
+  http: ^1.2.2
+
+  # Device capabilities
+  geolocator: ^14.0.0
+  image_picker: ^1.1.2
+  google_mlkit_text_recognition: ^0.15.0
+
+  # Maps (OpenStreetMap)
+  flutter_map: ^8.1.0
+  latlong2: ^0.9.1
+
+  # Local persistence
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  shared_preferences: ^2.3.2
+
+  # UI helpers
+  fl_chart: ^1.0.0
+  intl: ^0.20.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/images/fitlink_logo_dark.png"
+  adaptive_icon_background: "#0E0E0E"
+  adaptive_icon_foreground: "assets/images/fitlink_logo_dark.png"
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+</file>
+
 <file path="lib/screens/owner/owner_dashboard_screen.dart">
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -12616,6 +12640,7 @@ import 'package:provider/provider.dart';
 import '../../core/live_data.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
 import '../../models/gym.dart';
 import '../../models/pt_profile.dart';
 import '../../providers/session_provider.dart';
@@ -12680,14 +12705,12 @@ class _DashboardState extends State<_Dashboard> {
   }
 
   Future<void> _boost(int days, int price) async {
-    final ok = await confirm(
+    final paid = await showPaymentCheckout(
       context,
-      title: 'Sponsor for $days days',
-      message: '${egp(price)} – your gym appears at the top of the nearby list with a "Sponsored" label.\n\n'
-          'Payment is simulated in this prototype.',
-      ok: 'Pay & boost',
+      title: 'Sponsor ${widget.gym.name} ($days days)',
+      price: price,
     );
-    if (!ok || !mounted) return;
+    if (!paid || !mounted) return;
     setState(() => _boosting = true);
     try {
       await context.read<ApiService>().sponsorGym(widget.gym.id, days);
@@ -12809,6 +12832,223 @@ class _DashboardState extends State<_Dashboard> {
       ),
     ]);
   }
+}
+</file>
+
+<file path="lib/screens/profile/premium_screen.dart">
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:intl/intl.dart';
+
+import '../../core/constants.dart';
+import '../../core/live_data.dart';
+import '../../core/theme.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
+import '../../providers/session_provider.dart';
+import '../../services/api_service.dart';
+
+/// Premium subscription with simulated payment. The upgrade itself is done by
+/// the backend (/premium/activate) – the app can never set isPremium directly.
+class PremiumScreen extends StatefulWidget {
+  const PremiumScreen({super.key});
+
+  @override
+  State<PremiumScreen> createState() => _PremiumScreenState();
+}
+
+class _PremiumScreenState extends State<PremiumScreen> {
+  String _plan = 'yearly';
+  bool _busy = false;
+
+  Future<void> _buy() async {
+    final plan = AppConfig.premiumPlans[_plan]!;
+    final paid = await showPaymentCheckout(
+      context,
+      title: '${plan.label} plan',
+      price: plan.price,
+    );
+    if (!paid || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await context.read<ApiService>().activatePremium(_plan);
+      if (!mounted) return;
+      showSnack(context, 'Welcome to FitLink Premium! 🎉');
+      goBack(context);
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _cancel() async {
+    final ok = await confirm(
+      context,
+      title: 'Unsubscribe from Premium?',
+      message: 'You will immediately return to the free plan '
+          '(${AppConfig.freeScanQuota} free InBody analyses and ${AppConfig.freeProgressQuota} free progress report). '
+          'You can subscribe again anytime.',
+      ok: 'Unsubscribe',
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await context.read<ApiService>().cancelPremium();
+      if (!mounted) return;
+      showSnack(context, 'You have unsubscribed from FitLink Premium.');
+      goBack(context);
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = context.watch<SessionProvider>().user!;
+    return Scaffold(
+      appBar: AppBar(title: const Text('FitLink Premium')),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        const DarkCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(Icons.workspace_premium, color: AppColors.lime, size: 36),
+            SizedBox(height: 10),
+            Text('Understand every scan', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800)),
+            SizedBox(height: 6),
+            Text('Free accounts include 2 InBody analyses and 1 progress report.',
+                style: TextStyle(color: Colors.white70)),
+          ]),
+        ),
+        const SizedBox(height: 16),
+        for (final f in const [
+          'Unlimited AI InBody explanations',
+          'Unlimited progress-over-time analysis',
+          'History charts for every metric',
+          'Share any scan with your coach',
+        ])
+          ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.check_circle, color: AppColors.success), title: Text(f)),
+        const SizedBox(height: 8),
+        if (user.isPremium) ...[
+          AppCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(
+                'Active plan: ${AppConfig.premiumPlans[user.premiumPlan]?.label ?? 'Premium'}',
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                user.premiumUntil == null
+                    ? 'Thank you for supporting FitLink!'
+                    : 'Valid until ${DateFormat.yMMMd().format(user.premiumUntil!)}',
+                style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.danger,
+              side: const BorderSide(color: AppColors.danger),
+            ),
+            onPressed: _busy ? null : _cancel,
+            child: _busy
+                ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2.4))
+                : const Text('Unsubscribe from Premium'),
+          ),
+        ]
+        else ...[
+          for (final e in AppConfig.premiumPlans.entries) ...[
+            AppCard(
+              highlighted: _plan == e.key,
+              onTap: () => setState(() => _plan = e.key),
+              child: Row(children: [
+                Icon(_plan == e.key ? Icons.radio_button_checked : Icons.radio_button_off),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(e.value.label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                    if (e.key == 'yearly') const Text('Save 24% vs monthly', style: TextStyle(fontSize: 12)),
+                  ]),
+                ),
+                Text('${egp(e.value.price)}/${e.value.period}', style: const TextStyle(fontWeight: FontWeight.w800)),
+              ]),
+            ),
+            const SizedBox(height: 10),
+          ],
+          const SizedBox(height: 8),
+          BusyButton(label: 'Continue', busy: _busy, onPressed: _buy),
+          const SizedBox(height: 8),
+          Text('Payment is simulated in this prototype. Cancel anytime.',
+              textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        ],
+      ]),
+    );
+  }
+}
+
+class _FakeCheckout extends StatefulWidget {
+  const _FakeCheckout({required this.label, required this.price});
+  final String label;
+  final int price;
+
+  @override
+  State<_FakeCheckout> createState() => _FakeCheckoutState();
+}
+
+class _FakeCheckoutState extends State<_FakeCheckout> {
+  final _form = GlobalKey<FormState>();
+  bool _processing = false;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.viewInsetsOf(context).bottom + 20),
+        child: Form(
+          key: _form,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('Pay ${egp(widget.price)}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            Text('${widget.label} plan · simulated checkout'),
+            const SizedBox(height: 16),
+            TextFormField(
+              initialValue: '4242 4242 4242 4242',
+              decoration: const InputDecoration(labelText: 'Card number (test)'),
+              keyboardType: TextInputType.number,
+              validator: (v) => (v ?? '').replaceAll(' ', '').length == 16 ? null : 'Enter 16 digits',
+            ),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                child: TextFormField(
+                  initialValue: '12/30',
+                  decoration: const InputDecoration(labelText: 'MM/YY'),
+                  validator: (v) => RegExp(r'^\d{2}/\d{2}$').hasMatch(v ?? '') ? null : 'MM/YY',
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextFormField(
+                  initialValue: '123',
+                  decoration: const InputDecoration(labelText: 'CVC'),
+                  validator: (v) => RegExp(r'^\d{3}$').hasMatch(v ?? '') ? null : '3 digits',
+                ),
+              ),
+            ]),
+            const SizedBox(height: 16),
+            BusyButton(
+              label: 'Pay now',
+              busy: _processing,
+              onPressed: () async {
+                if (!_form.currentState!.validate()) return;
+                setState(() => _processing = true);
+                await Future.delayed(const Duration(milliseconds: 1200));
+                if (context.mounted) Navigator.pop(context, true);
+              },
+            ),
+          ]),
+        ),
+      );
 }
 </file>
 

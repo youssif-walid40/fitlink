@@ -152,4 +152,83 @@ router.post(
   }),
 );
 
+// POST /profile/sync { name?, photoUrl? }
+// Fans out updated name/photo to all denormalized documents for this user.
+router.post(
+  '/profile/sync',
+  route(async (req, res) => {
+    const uid = req.uid;
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : null;
+    const photoUrl = typeof req.body?.photoUrl === 'string' ? req.body.photoUrl : null;
+    if (!name && !photoUrl) return res.json({ ok: true, updated: 0 });
+
+    const ops = [];
+    const queue = (ref, data) => {
+      if (Object.keys(data).length) ops.push([ref, data]);
+    };
+
+    // 1. Public PT profile
+    if (req.profile.role === 'pt') {
+      queue(db.doc(`pts/${uid}`), {
+        ...(name ? { name } : {}),
+        ...(photoUrl ? { photoUrl } : {}),
+      });
+    }
+
+    // 2. Gym membership record (if member belongs to a gym)
+    if (req.profile.gymId) {
+      const memRef = db.doc(`gyms/${req.profile.gymId}/members/${uid}`);
+      if ((await memRef.get()).exists) {
+        queue(memRef, {
+          ...(name ? { name } : {}),
+          ...(photoUrl ? { photoUrl } : {}),
+        });
+      }
+    }
+
+    // 3. All chat threads this user participates in
+    const chatsSnap = await db.collection('chats').where('participants', 'array-contains', uid).get();
+    for (const doc of chatsSnap.docs) {
+      queue(doc.ref, {
+        ...(name ? { [`names.${uid}`]: name } : {}),
+        ...(photoUrl ? { [`photos.${uid}`]: photoUrl } : {}),
+      });
+    }
+
+    // 4. All coaching documents this user participates in
+    const coachingsSnap = await db.collection('coachings').where('participants', 'array-contains', uid).get();
+    for (const doc of coachingsSnap.docs) {
+      const c = doc.data();
+      if (c.memberId === uid) {
+        queue(doc.ref, {
+          ...(name ? { memberName: name } : {}),
+          ...(photoUrl ? { memberPhoto: photoUrl } : {}),
+        });
+      } else if (c.ptId === uid) {
+        queue(doc.ref, {
+          ...(name ? { ptName: name } : {}),
+          ...(photoUrl ? { ptPhoto: photoUrl } : {}),
+        });
+      }
+    }
+
+    // 5. PT gym affiliations
+    if (req.profile.role === 'pt' && name) {
+      const affSnap = await db.collection('affiliations').where('ptId', '==', uid).get();
+      for (const doc of affSnap.docs) {
+        queue(doc.ref, { ptName: name });
+      }
+    }
+
+    // Commit in chunks of 450 (Firestore batch limit is 500)
+    for (let i = 0; i < ops.length; i += 450) {
+      const batch = db.batch();
+      for (const [ref, data] of ops.slice(i, i + 450)) batch.update(ref, data);
+      await batch.commit();
+    }
+
+    res.json({ ok: true, updated: ops.length });
+  }),
+);
+
 export default router;

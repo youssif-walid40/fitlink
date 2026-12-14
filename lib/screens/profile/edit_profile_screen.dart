@@ -7,6 +7,7 @@ import '../../core/constants.dart';
 import '../../core/live_data.dart';
 import '../../core/validators.dart';
 import '../../core/widgets/common.dart';
+import '../../services/api_service.dart';
 import '../../providers/session_provider.dart';
 import '../../repositories/user_repository.dart';
 import '../../services/storage_service.dart';
@@ -40,10 +41,21 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       context: context,
       showDragHandle: true,
       builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(leading: const Icon(Icons.camera_alt_outlined), title: const Text('Take photo'), onTap: () => Navigator.pop(c, true)),
-          ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Choose from gallery'), onTap: () => Navigator.pop(c, false)),
-        ]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Take photo'),
+              onTap: () => Navigator.pop(c, true),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.pop(c, false),
+            ),
+          ],
+        ),
       ),
     );
     if (camera == null) return;
@@ -55,12 +67,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     if (!_form.currentState!.validate()) return;
     final users = context.read<UserRepository>();
     final storage = context.read<StorageService>();
+    final api = context.read<ApiService>();
     setState(() => _busy = true);
     try {
       String? url;
       if (_photo != null) url = await storage.uploadImage('users/${_user.uid}/avatar.jpg', _photo!);
       await users.updateProfile(_user.uid, name: _name.text, phone: _phone.text, goal: _goal, photoUrl: url);
-      if (_user.isPt) await users.syncPtIdentity(_user.uid, name: _name.text, photoUrl: url);
+      // Syncs pts, chats, coachings, affiliations, and gym members in real time
+      await api.syncProfile(name: _name.text, photoUrl: url);
       if (!mounted) return;
       showSnack(context, 'Profile updated');
       goBack(context);
@@ -77,52 +91,74 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       appBar: AppBar(title: const Text('Edit profile')),
       body: Form(
         key: _form,
-        child: ListView(padding: const EdgeInsets.all(20), children: [
-          Center(
-            child: GestureDetector(
-              onTap: _pickPhoto,
-              child: Stack(children: [
-                _photo != null
-                    ? CircleAvatar(radius: 52, backgroundImage: FileImage(_photo!))
-                    : UserAvatar(initials: _user.initials, url: _user.photoUrl, radius: 52),
-                Positioned(
-                  right: 0,
-                  bottom: 0,
-                  child: CircleAvatar(
-                    radius: 18,
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    child: Icon(Icons.camera_alt, size: 18, color: Theme.of(context).colorScheme.onPrimary),
-                  ),
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Center(
+              child: GestureDetector(
+                onTap: _pickPhoto,
+                child: Stack(
+                  children: [
+                    _photo != null
+                        ? CircleAvatar(
+                            radius: 52,
+                            backgroundImage: FileImage(_photo!),
+                          )
+                        : UserAvatar(
+                            initials: _user.initials,
+                            url: _user.photoUrl,
+                            radius: 52,
+                          ),
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: CircleAvatar(
+                        radius: 18,
+                        backgroundColor: Theme.of(context).colorScheme.primary,
+                        child: Icon(
+                          Icons.camera_alt,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.onPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ]),
+              ),
             ),
-          ),
-          const SizedBox(height: 24),
-          TextFormField(
-            controller: _name,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Full name'),
-            validator: Validators.name,
-          ),
-          const SizedBox(height: 14),
-          TextFormField(
-            controller: _phone,
-            keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(labelText: 'Phone (optional)', hintText: '+201xxxxxxxxx'),
-            validator: Validators.phone,
-          ),
-          if (_user.isMember) ...[
+            const SizedBox(height: 24),
+            TextFormField(
+              controller: _name,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Full name'),
+              validator: Validators.name,
+            ),
             const SizedBox(height: 14),
-            DropdownButtonFormField<String>(
-              initialValue: _goal,
-              decoration: const InputDecoration(labelText: 'Fitness goal'),
-              items: [for (final e in AppConfig.goals.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
-              onChanged: (v) => setState(() => _goal = v ?? _goal),
+            TextFormField(
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone (optional)',
+                hintText: '+201xxxxxxxxx',
+              ),
+              validator: Validators.phone,
             ),
+            if (_user.isMember) ...[
+              const SizedBox(height: 14),
+              DropdownButtonFormField<String>(
+                initialValue: _goal,
+                decoration: const InputDecoration(labelText: 'Fitness goal'),
+                items: [
+                  for (final e in AppConfig.goals.entries)
+                    DropdownMenuItem(value: e.key, child: Text(e.value)),
+                ],
+                onChanged: (v) => setState(() => _goal = v ?? _goal),
+              ),
+            ],
+            const SizedBox(height: 24),
+            BusyButton(label: 'Save changes', busy: _busy, onPressed: _save),
           ],
-          const SizedBox(height: 24),
-          BusyButton(label: 'Save changes', busy: _busy, onPressed: _save),
-        ]),
+        ),
       ),
     );
   }

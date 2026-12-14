@@ -136,6 +136,11 @@ class ApiService {
     return DateTime.tryParse('${data['premiumUntil'] ?? ''}');
   }
 
+  Future<void> syncProfile({String? name, String? photoUrl}) => _post('/profile/sync', {
+      if (name != null) 'name': name.trim(),
+      if (photoUrl != null) 'photoUrl': photoUrl,
+    });
+
   Future<void> cancelPremium() => _post('/premium/cancel', {});
 
   Future<void> sponsorGym(String gymId, int days) => _post('/gyms/sponsor', {'gymId': gymId, 'days': days});
