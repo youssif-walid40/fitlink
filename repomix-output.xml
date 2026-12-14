@@ -2211,75 +2211,6 @@ String fmtNum(double v, {int digits = 1}) =>
     v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(digits);
 </file>
 
-<file path="lib/core/constants.dart">
-/// App-wide configuration and fixed option lists.
-class AppConfig {
-  AppConfig._();
-
-  /// Base URL of the FitLink REST backend.
-  /// Override at build time:  flutter run --dart-define=BACKEND_URL=https://api.example.com
-  /// 10.0.2.2 is the Android emulator's alias for your computer's localhost.
-  static const backendUrl =
-      String.fromEnvironment('BACKEND_URL', defaultValue: 'http://10.0.2.2:8080');
-
-  /// Images are stored by the backend and saved in Firestore as relative paths
-  /// ("/files/..."). This turns them into full URLs for the current device.
-  static String? mediaUrl(String? url) {
-    if (url == null || url.isEmpty) return null;
-    return url.startsWith('/') ? '$backendUrl$url' : url;
-  }
-
-  static const freeScanQuota = 2;
-  static const freeProgressQuota = 1;
-
-  // Cairo – used when GPS is unavailable and no last location is cached.
-  static const defaultLat = 30.0444;
-  static const defaultLng = 31.2357;
-
-  static const facilities = [
-    'Showers',
-    'Lockers',
-    'Parking',
-    'Pool',
-    'Sauna',
-    'Women-only hours',
-    'Open 24/7',
-    'Open late',
-    'Cardio zone',
-    'Free weights',
-    'Classes',
-    'CrossFit area',
-  ];
-
-  static const specialties = [
-    'Fat loss',
-    'Strength',
-    'Muscle gain',
-    'Mobility',
-    'Nutrition',
-    'Powerlifting',
-    'Calisthenics',
-    'Rehab',
-    'Endurance',
-  ];
-
-  static const goals = {
-    'fat_loss': 'Fat loss',
-    'muscle_gain': 'Muscle gain',
-    'maintenance': 'Maintenance',
-  };
-
-  static const levels = ['Beginner', 'Intermediate', 'Advanced'];
-
-  static const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-
-  static const premiumPlans = {
-    'monthly': (label: 'Monthly', price: 99, period: 'month'),
-    'yearly': (label: 'Yearly', price: 899, period: 'year'),
-  };
-}
-</file>
-
 <file path="lib/core/live_data.dart">
 import 'dart:async';
 
@@ -2335,144 +2266,6 @@ String friendlyError(Object? e) {
   if (s.contains('too-many-requests')) return 'Too many attempts. Please wait and try again.';
   return s.replaceFirst('Exception: ', '');
 }
-</file>
-
-<file path="lib/core/router.dart">
-import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
-
-import '../models/app_user.dart';
-import '../models/scan.dart';
-import '../providers/session_provider.dart';
-import '../screens/admin/admin_screen.dart';
-import '../screens/auth/login_screen.dart';
-import '../screens/auth/register_screen.dart';
-import '../screens/auth/splash_screen.dart';
-import '../screens/chat/chat_screen.dart';
-import '../screens/coaching/coaching_detail_screen.dart';
-import '../screens/coaching/counter_offer_screen.dart';
-import '../screens/coaching/proposal_editor_screen.dart';
-import '../screens/coaching/review_screen.dart';
-import '../screens/gyms/gym_detail_screen.dart';
-import '../screens/home/home_shell.dart';
-import '../screens/inbody/progress_screen.dart';
-import '../screens/inbody/scan_capture_screen.dart';
-import '../screens/inbody/scan_confirm_screen.dart';
-import '../screens/inbody/scan_result_screen.dart';
-import '../screens/owner/gym_editor_screen.dart';
-import '../screens/profile/edit_profile_screen.dart';
-import '../screens/profile/premium_screen.dart';
-import '../screens/profile/profile_screen.dart';
-import '../screens/pt/pt_profile_editor_screen.dart';
-import '../screens/trainers/request_pt_screen.dart';
-import '../screens/trainers/trainer_detail_screen.dart';
-
-final rootNavigatorKey = GlobalKey<NavigatorState>();
-
-/// Structured routing with path parameters and protected routes.
-/// Redirect rules:
-///   * not signed in            -> /login
-///   * signed in, profile loading -> /splash
-///   * role-restricted prefixes -> /home if the role does not match
-GoRouter buildRouter(SessionProvider session) => GoRouter(
-      navigatorKey: rootNavigatorKey,
-      initialLocation: '/splash',
-      refreshListenable: session,
-      redirect: (context, state) {
-        final loc = state.matchedLocation;
-        final onAuthPage = loc == '/login' || loc == '/register';
-
-        if (session.initializing) return loc == '/splash' ? null : '/splash';
-        if (!session.isSignedIn) return onAuthPage ? null : '/login';
-        if (session.user == null) return loc == '/splash' ? null : '/splash';
-        if (onAuthPage || loc == '/splash') return '/home';
-
-        final role = session.user!.role;
-        String? guard(String prefix, Set<UserRole> allowed) =>
-            loc.startsWith(prefix) && !allowed.contains(role) ? '/home' : null;
-
-        return guard('/owner', {UserRole.owner}) ??
-            guard('/admin', {UserRole.admin}) ??
-            guard('/inbody', {UserRole.member}) ??
-            guard('/pt', {UserRole.pt}) ??
-            (loc.endsWith('/propose') && role != UserRole.pt ? '/home' : null) ??
-            ((loc.endsWith('/counter') || loc.endsWith('/review') || loc.endsWith('/request')) &&
-                    role != UserRole.member
-                ? '/home'
-                : null);
-      },
-      routes: [
-        GoRoute(path: '/splash', builder: (_, __) => const SplashScreen()),
-        GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
-        GoRoute(path: '/register', builder: (_, __) => const RegisterScreen()),
-        GoRoute(
-          path: '/home',
-          builder: (_, s) => HomeShell(tab: s.uri.queryParameters['tab']),
-        ),
-        GoRoute(
-          path: '/profile',
-          builder: (_, __) => const ProfileScreen(),
-          routes: [
-            GoRoute(path: 'edit', builder: (_, __) => const EditProfileScreen()),
-          ],
-        ),
-        GoRoute(path: '/premium', builder: (_, __) => const PremiumScreen()),
-        GoRoute(
-          path: '/gyms/:gymId',
-          builder: (_, s) => GymDetailScreen(gymId: s.pathParameters['gymId']!),
-        ),
-        GoRoute(
-          path: '/trainers/:ptId',
-          builder: (_, s) => TrainerDetailScreen(ptId: s.pathParameters['ptId']!),
-          routes: [
-            GoRoute(
-              path: 'request',
-              builder: (_, s) => RequestPtScreen(ptId: s.pathParameters['ptId']!),
-            ),
-          ],
-        ),
-        GoRoute(
-          path: '/coaching/:id',
-          builder: (_, s) => CoachingDetailScreen(coachingId: s.pathParameters['id']!),
-          routes: [
-            GoRoute(path: 'propose', builder: (_, s) => ProposalEditorScreen(coachingId: s.pathParameters['id']!)),
-            GoRoute(path: 'counter', builder: (_, s) => CounterOfferScreen(coachingId: s.pathParameters['id']!)),
-            GoRoute(path: 'review', builder: (_, s) => ReviewScreen(coachingId: s.pathParameters['id']!)),
-          ],
-        ),
-        GoRoute(
-          path: '/chat/:chatId',
-          builder: (_, s) => ChatScreen(chatId: s.pathParameters['chatId']!),
-        ),
-        GoRoute(path: '/inbody/new', builder: (_, __) => const ScanCaptureScreen()),
-        GoRoute(
-          path: '/inbody/confirm',
-          redirect: (_, s) => s.extra is ScanDraft ? null : '/inbody/new',
-          builder: (_, s) => ScanConfirmScreen(draft: s.extra! as ScanDraft),
-        ),
-        GoRoute(path: '/inbody/progress', builder: (_, __) => const ProgressScreen()),
-        GoRoute(
-          path: '/scan/:memberId/:scanId',
-          builder: (_, s) => ScanResultScreen(
-            memberId: s.pathParameters['memberId']!,
-            scanId: s.pathParameters['scanId']!,
-          ),
-        ),
-        GoRoute(path: '/pt/edit', builder: (_, __) => const PtProfileEditorScreen()),
-        GoRoute(path: '/owner/gym', builder: (_, __) => const GymEditorScreen()),
-        GoRoute(path: '/admin', builder: (_, __) => const AdminScreen()),
-      ],
-      errorBuilder: (context, state) => Scaffold(
-        appBar: AppBar(title: const Text('Not found')),
-        body: Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('No page at ${state.uri.path}'),
-            const SizedBox(height: 12),
-            FilledButton(onPressed: () => context.go('/home'), child: const Text('Go home')),
-          ]),
-        ),
-      ),
-    );
 </file>
 
 <file path="lib/core/theme.dart">
@@ -8664,205 +8457,6 @@ class _Tip extends StatelessWidget {
 }
 </file>
 
-<file path="lib/screens/inbody/scan_confirm_screen.dart">
-import 'dart:io';
-
-import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
-import 'package:provider/provider.dart';
-
-import '../../core/constants.dart';
-import '../../core/live_data.dart';
-import '../../core/validators.dart';
-import '../../core/widgets/common.dart';
-import '../../models/scan.dart';
-import '../../providers/scan_history_provider.dart';
-import '../../providers/session_provider.dart';
-import '../../repositories/scan_repository.dart';
-import '../../repositories/user_repository.dart';
-import '../../services/api_service.dart';
-import '../../services/storage_service.dart';
-import 'share_scan.dart';
-
-/// InBody pipeline steps 4–6: the member corrects any misread values (range
-/// validated), then the backend explains them and the scan is saved privately.
-class ScanConfirmScreen extends StatefulWidget {
-  const ScanConfirmScreen({super.key, required this.draft});
-  final ScanDraft draft;
-
-  @override
-  State<ScanConfirmScreen> createState() => _ScanConfirmScreenState();
-}
-
-class _ScanConfirmScreenState extends State<ScanConfirmScreen> {
-  static const _required = {'weight', 'percentBodyFat', 'skeletalMuscleMass'};
-  final _form = GlobalKey<FormState>();
-  late final Map<String, TextEditingController> _ctrls = {
-    for (final m in kMetrics)
-      m.key: TextEditingController(text: widget.draft.values[m.key] == null ? '' : fmtNum(widget.draft.values[m.key]!)),
-  };
-  late DateTime _date = widget.draft.scanDate ?? DateTime.now();
-  String? _goal;
-  String? _stage;
-
-  @override
-  void dispose() {
-    for (final c in _ctrls.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    if (!_form.currentState!.validate()) {
-      showSnack(context, 'Please fix the highlighted values', error: true);
-      return;
-    }
-    final user = context.read<SessionProvider>().user!;
-    final api = context.read<ApiService>();
-    final storage = context.read<StorageService>();
-    final scans = context.read<ScanRepository>();
-    final users = context.read<UserRepository>();
-    final history = context.read<ScanHistoryProvider>();
-
-    final values = <String, double>{
-      for (final e in _ctrls.entries)
-        if (double.tryParse(e.value.text.trim()) != null) e.key: double.parse(e.value.text.trim()),
-    };
-    final goal = _goal ?? user.goal;
-
-    try {
-      setState(() => _stage = 'Writing your explanation…');
-      final ai = await api.explainInBody(values, goal);
-
-      setState(() => _stage = 'Saving your scan…');
-      final scanId = scans.newScanId(user.uid);
-      String? imageUrl;
-      try {
-        imageUrl = await storage.uploadImage('users/${user.uid}/scans/$scanId.jpg', File(widget.draft.imagePath));
-      } catch (_) {
-        imageUrl = null; // The analysis is still useful without the photo.
-      }
-      final scan = await scans.saveScan(
-        uid: user.uid,
-        scanId: scanId,
-        imageUrl: imageUrl,
-        values: values,
-        scanDate: _date,
-        goal: goal,
-        summary: ai.summary,
-        nextSteps: ai.nextSteps,
-      );
-      if (goal != user.goal) await users.updateProfile(user.uid, goal: goal);
-      history.add(scan);
-      if (!mounted) return;
-      final router = GoRouter.of(context);
-      router.go('/home?tab=inbody');
-      router.push('/scan/${user.uid}/$scanId');
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _stage = null);
-      if (e.needsPremium) {
-        showPremiumPrompt(context, e.message, () => context.push('/premium'));
-      } else {
-        showSnack(context, e.message, error: true);
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _stage = null);
-        showSnack(context, friendlyError(e), error: true);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final user = context.watch<SessionProvider>().user!;
-    _goal ??= user.goal;
-    final busy = _stage != null;
-
-    return PopScope(
-      canPop: !busy,
-      child: Scaffold(
-        appBar: AppBar(title: const Text('Confirm your values')),
-        body: Form(
-          key: _form,
-          child: ListView(padding: const EdgeInsets.all(16), children: [
-            AppCard(
-              child: Row(children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.file(File(widget.draft.imagePath), width: 56, height: 72, fit: BoxFit.cover),
-                ),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Text('Check each value against your sheet and fix anything the AI misread. '
-                      'Fields marked * are required.'),
-                ),
-              ]),
-            ),
-            const SizedBox(height: 16),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.event_outlined),
-              title: const Text('Scan date'),
-              subtitle: Text(DateFormat.yMMMd().format(_date)),
-              trailing: const Icon(Icons.edit_calendar_outlined),
-              onTap: busy
-                  ? null
-                  : () async {
-                      final d = await showDatePicker(
-                        context: context,
-                        initialDate: _date,
-                        firstDate: DateTime(2015),
-                        lastDate: DateTime.now(),
-                      );
-                      if (d != null) setState(() => _date = d);
-                    },
-            ),
-            DropdownButtonFormField<String>(
-              initialValue: _goal,
-              decoration: const InputDecoration(labelText: 'Your goal'),
-              items: [for (final e in AppConfig.goals.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
-              onChanged: busy ? null : (v) => setState(() => _goal = v),
-            ),
-            const SizedBox(height: 16),
-            for (final m in kMetrics) ...[
-              TextFormField(
-                controller: _ctrls[m.key],
-                enabled: !busy,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: '${m.label}${_required.contains(m.key) ? ' *' : ''}',
-                  suffixText: m.unit,
-                  helperText: widget.draft.values[m.key] == null ? 'Not found on the sheet – enter it if available' : null,
-                ),
-                validator: (v) => Validators.number(
-                  v,
-                  min: m.min,
-                  max: m.max,
-                  optional: !_required.contains(m.key),
-                  field: m.label,
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
-            const Disclaimer(),
-            BusyButton(label: busy ? _stage! : 'Confirm & analyze', icon: Icons.auto_awesome, busy: busy, onPressed: _submit),
-            if (busy)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Text(_stage!, textAlign: TextAlign.center),
-              ),
-          ]),
-        ),
-      ),
-    );
-  }
-}
-</file>
-
 <file path="lib/screens/inbody/scan_result_screen.dart">
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -9380,206 +8974,6 @@ class _GymEditorScreenState extends State<GymEditorScreen> {
           ),
         ]),
       );
-}
-</file>
-
-<file path="lib/screens/owner/owner_dashboard_screen.dart">
-import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
-import 'package:provider/provider.dart';
-
-import '../../core/live_data.dart';
-import '../../core/theme.dart';
-import '../../core/widgets/common.dart';
-import '../../models/gym.dart';
-import '../../models/pt_profile.dart';
-import '../../providers/session_provider.dart';
-import '../../repositories/gym_repository.dart';
-import '../../repositories/pt_repository.dart';
-import '../../services/api_service.dart';
-import '../gyms/gyms_screen.dart' show GymCard;
-
-class OwnerDashboardScreen extends StatelessWidget {
-  const OwnerDashboardScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final uid = context.select<SessionProvider, String>((s) => s.uid!);
-    return StreamProvider<LiveData<Gym?>>(
-      initialData: const LiveData.loading(),
-      create: (c) => c.read<GymRepository>().watchOwnerGym(uid).asLive(),
-      child: Scaffold(
-        appBar: AppBar(title: const Text('My gym'), actions: const [ProfileAction()]),
-        body: Consumer<LiveData<Gym?>>(builder: (context, live, _) {
-          if (live.error != null) return ErrorView(error: live.error);
-          if (live.loading) return const LoadingView();
-          final gym = live.data;
-          if (gym == null) {
-            return EmptyView(
-              icon: Icons.storefront_outlined,
-              title: 'List your gym on FitLink',
-              message: 'Add your tiers, prices, photos and facilities so nearby members can find you.',
-              action: FilledButton(onPressed: () => context.push('/owner/gym'), child: const Text('Create listing')),
-            );
-          }
-          return _Dashboard(gym: gym);
-        }),
-      ),
-    );
-  }
-}
-
-class _Dashboard extends StatefulWidget {
-  const _Dashboard({required this.gym});
-  final Gym gym;
-
-  @override
-  State<_Dashboard> createState() => _DashboardState();
-}
-
-class _DashboardState extends State<_Dashboard> {
-  late Stream<List<GymMember>> _members;
-  late Stream<List<Affiliation>> _affiliations;
-  bool _boosting = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _members = context.read<GymRepository>().watchMembers(widget.gym.id);
-    _affiliations = context.read<PtRepository>().watchGymAffiliations(widget.gym.id);
-  }
-
-  Future<void> _boost(int days, int price) async {
-    final ok = await confirm(
-      context,
-      title: 'Sponsor for $days days',
-      message: '${egp(price)} – your gym appears at the top of the nearby list with a "Sponsored" label.\n\n'
-          'Payment is simulated in this prototype.',
-      ok: 'Pay & boost',
-    );
-    if (!ok || !mounted) return;
-    setState(() => _boosting = true);
-    try {
-      await context.read<ApiService>().sponsorGym(widget.gym.id, days);
-      if (mounted) showSnack(context, 'Your listing is now sponsored 🚀');
-    } catch (e) {
-      if (mounted) showSnack(context, friendlyError(e), error: true);
-    } finally {
-      if (mounted) setState(() => _boosting = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final gym = widget.gym;
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
-      if (!gym.verified)
-        const Padding(
-          padding: EdgeInsets.only(bottom: 12),
-          child: AppCard(
-            color: AppColors.limeSoft,
-            child: Row(children: [
-              Icon(Icons.hourglass_top, color: AppColors.ink),
-              SizedBox(width: 10),
-              Expanded(child: Text('Pending verification – members will see your gym once approved.', style: TextStyle(color: AppColors.ink))),
-            ]),
-          ),
-        ),
-      GymCard(gym: gym),
-      const SizedBox(height: 10),
-      OutlinedButton.icon(onPressed: () => context.push('/owner/gym'), icon: const Icon(Icons.edit_outlined), label: const Text('Edit listing')),
-      const SectionHeader('Overview'),
-      StreamBuilder<List<GymMember>>(
-        stream: _members,
-        builder: (context, snap) {
-          final members = snap.data ?? const <GymMember>[];
-          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              Expanded(child: StatTile(label: 'Members', value: snap.hasData ? '${members.length}' : '–')),
-              const SizedBox(width: 8),
-              Expanded(child: StatTile(label: 'Tiers', value: '${gym.tiers.length}')),
-              const SizedBox(width: 8),
-              Expanded(child: StatTile(label: 'Photos', value: '${gym.photos.length}')),
-            ]),
-            if (members.isNotEmpty) ...[
-              const SectionHeader('Recent members'),
-              for (final m in members.take(5))
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: UserAvatar(initials: initialsOf(m.name), radius: 18),
-                  title: Text(m.name),
-                  subtitle: Text(m.tier),
-                  trailing: m.joinedAt == null ? null : Text(DateFormat.MMMd().format(m.joinedAt!), style: TextStyle(color: muted)),
-                ),
-            ],
-          ]);
-        },
-      ),
-      const SectionHeader('Sponsored placement'),
-      gym.isSponsoredNow
-          ? DarkCard(
-              child: Text(
-                'Sponsored${gym.sponsoredUntil == null ? '' : ' until ${DateFormat.yMMMd().format(gym.sponsoredUntil!)}'}. '
-                'Your gym is shown first in the nearby list.',
-                style: const TextStyle(color: Colors.white),
-              ),
-            )
-          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text('Appear at the top of the nearby list with a featured banner.', style: TextStyle(color: muted)),
-              const SizedBox(height: 10),
-              if (_boosting) const LinearProgressIndicator(),
-              Row(children: [
-                Expanded(child: OutlinedButton(onPressed: _boosting || !gym.verified ? null : () => _boost(7, 500), child: const Text('7 days · EGP 500'))),
-                const SizedBox(width: 10),
-                Expanded(child: FilledButton(onPressed: _boosting || !gym.verified ? null : () => _boost(30, 1500), child: const Text('30 days · EGP 1,500'))),
-              ]),
-            ]),
-      const SectionHeader('Trainer affiliation requests'),
-      StreamBuilder<List<Affiliation>>(
-        stream: _affiliations,
-        builder: (context, snap) {
-          if (snap.hasError) return Text(friendlyError(snap.error));
-          final list = snap.data ?? const <Affiliation>[];
-          if (list.isEmpty) return Text('No requests yet.', style: TextStyle(color: muted));
-          final repo = context.read<PtRepository>();
-          return Column(children: [
-            for (final a in list)
-              AppCard(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(children: [
-                  UserAvatar(initials: initialsOf(a.ptName), radius: 18),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: InkWell(
-                      onTap: () => context.push('/trainers/${a.ptId}'),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(a.ptName, style: const TextStyle(fontWeight: FontWeight.w700)),
-                        Text(a.status, style: TextStyle(fontSize: 12, color: muted)),
-                      ]),
-                    ),
-                  ),
-                  if (a.status == 'pending') ...[
-                    IconButton(
-                      tooltip: 'Reject',
-                      icon: const Icon(Icons.close),
-                      onPressed: () => repo.setAffiliationStatus(a.id, 'rejected'),
-                    ),
-                    IconButton.filled(
-                      tooltip: 'Approve',
-                      icon: const Icon(Icons.check),
-                      onPressed: () => repo.setAffiliationStatus(a.id, 'approved'),
-                    ),
-                  ] else if (a.status == 'approved')
-                    TextButton(onPressed: () => repo.setAffiliationStatus(a.id, 'rejected'), child: const Text('Remove')),
-                ]),
-              ),
-          ]);
-        },
-      ),
-    ]);
-  }
 }
 </file>
 
@@ -12643,6 +12037,650 @@ All endpoints require a verified Firebase ID token. AI routes are rate-limited p
 * Presence ("online") and read receipts are not implemented.
 * Gym search loads all verified gyms; a geohash query would be needed at city scale.
 * Arabic localisation and accessibility review are natural next steps.
+</file>
+
+<file path="lib/core/constants.dart">
+/// App-wide configuration and fixed option lists.
+class AppConfig {
+  AppConfig._();
+
+  /// Base URL of the FitLink REST backend.
+  /// Override at build time:  flutter run --dart-define=BACKEND_URL=https://api.example.com
+  /// 10.0.2.2 is the Android emulator's alias for your computer's localhost.
+  static const backendUrl =
+      String.fromEnvironment('BACKEND_URL', defaultValue: 'http://192.168.1.11:8080');
+
+  /// Images are stored by the backend and saved in Firestore as relative paths
+  /// ("/files/..."). This turns them into full URLs for the current device.
+  static String? mediaUrl(String? url) {
+    if (url == null || url.isEmpty) return null;
+    return url.startsWith('/') ? '$backendUrl$url' : url;
+  }
+
+  static const freeScanQuota = 2;
+  static const freeProgressQuota = 1;
+
+  // Cairo – used when GPS is unavailable and no last location is cached.
+  static const defaultLat = 30.0444;
+  static const defaultLng = 31.2357;
+
+  static const facilities = [
+    'Showers',
+    'Lockers',
+    'Parking',
+    'Pool',
+    'Sauna',
+    'Women-only hours',
+    'Open 24/7',
+    'Open late',
+    'Cardio zone',
+    'Free weights',
+    'Classes',
+    'CrossFit area',
+  ];
+
+  static const specialties = [
+    'Fat loss',
+    'Strength',
+    'Muscle gain',
+    'Mobility',
+    'Nutrition',
+    'Powerlifting',
+    'Calisthenics',
+    'Rehab',
+    'Endurance',
+  ];
+
+  static const goals = {
+    'fat_loss': 'Fat loss',
+    'muscle_gain': 'Muscle gain',
+    'maintenance': 'Maintenance',
+  };
+
+  static const levels = ['Beginner', 'Intermediate', 'Advanced'];
+
+  static const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  static const premiumPlans = {
+    'monthly': (label: 'Monthly', price: 99, period: 'month'),
+    'yearly': (label: 'Yearly', price: 899, period: 'year'),
+  };
+}
+</file>
+
+<file path="lib/core/router.dart">
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+import '../models/app_user.dart';
+import '../models/scan.dart';
+import '../providers/session_provider.dart';
+import '../screens/admin/admin_screen.dart';
+import '../screens/auth/login_screen.dart';
+import '../screens/auth/register_screen.dart';
+import '../screens/auth/splash_screen.dart';
+import '../screens/chat/chat_screen.dart';
+import '../screens/coaching/coaching_detail_screen.dart';
+import '../screens/coaching/counter_offer_screen.dart';
+import '../screens/coaching/proposal_editor_screen.dart';
+import '../screens/coaching/review_screen.dart';
+import '../screens/gyms/gym_detail_screen.dart';
+import '../screens/home/home_shell.dart';
+import '../screens/inbody/progress_screen.dart';
+import '../screens/inbody/scan_capture_screen.dart';
+import '../screens/inbody/scan_confirm_screen.dart';
+import '../screens/inbody/scan_result_screen.dart';
+import '../screens/owner/gym_editor_screen.dart';
+import '../screens/profile/edit_profile_screen.dart';
+import '../screens/profile/premium_screen.dart';
+import '../screens/profile/profile_screen.dart';
+import '../screens/pt/pt_profile_editor_screen.dart';
+import '../screens/trainers/request_pt_screen.dart';
+import '../screens/trainers/trainer_detail_screen.dart';
+
+final rootNavigatorKey = GlobalKey<NavigatorState>();
+
+/// Structured routing with path parameters and protected routes.
+/// Redirect rules:
+///   * not signed in            -> /login
+///   * signed in, profile loading -> /splash
+///   * role-restricted prefixes -> /home if the role does not match
+/// 
+/// 
+class _RouterRefresh extends ChangeNotifier {
+  _RouterRefresh(this._session) {
+    _lastKey = _key();
+    _session.addListener(_onSession);
+  }
+  final SessionProvider _session;
+  late String _lastKey;
+
+  String _key() =>
+      '${_session.initializing}|${_session.isSignedIn}|${_session.user?.uid}|${_session.user?.role}';
+
+  void _onSession() {
+    final next = _key();
+    if (next != _lastKey) {
+      _lastKey = next;
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_onSession);
+    super.dispose();
+  }
+}
+
+
+GoRouter buildRouter(SessionProvider session) => GoRouter(
+      navigatorKey: rootNavigatorKey,
+      initialLocation: '/splash',
+      refreshListenable: _RouterRefresh(session),
+      redirect: (context, state) {
+        final loc = state.matchedLocation;
+        final onAuthPage = loc == '/login' || loc == '/register';
+
+        if (session.initializing) return loc == '/splash' ? null : '/splash';
+        if (!session.isSignedIn) return onAuthPage ? null : '/login';
+        if (session.user == null) return loc == '/splash' ? null : '/splash';
+        if (onAuthPage || loc == '/splash') return '/home';
+
+        final role = session.user!.role;
+        String? guard(String prefix, Set<UserRole> allowed) =>
+            loc.startsWith(prefix) && !allowed.contains(role) ? '/home' : null;
+
+        return guard('/owner', {UserRole.owner}) ??
+            guard('/admin', {UserRole.admin}) ??
+            guard('/inbody', {UserRole.member}) ??
+            guard('/pt', {UserRole.pt}) ??
+            (loc.endsWith('/propose') && role != UserRole.pt ? '/home' : null) ??
+            ((loc.endsWith('/counter') || loc.endsWith('/review') || loc.endsWith('/request')) &&
+                    role != UserRole.member
+                ? '/home'
+                : null);
+      },
+      routes: [
+        GoRoute(path: '/splash', builder: (_, __) => const SplashScreen()),
+        GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+        GoRoute(path: '/register', builder: (_, __) => const RegisterScreen()),
+        GoRoute(
+          path: '/home',
+          builder: (_, s) => HomeShell(tab: s.uri.queryParameters['tab']),
+        ),
+        GoRoute(
+          path: '/profile',
+          builder: (_, __) => const ProfileScreen(),
+          routes: [
+            GoRoute(path: 'edit', builder: (_, __) => const EditProfileScreen()),
+          ],
+        ),
+        GoRoute(path: '/premium', builder: (_, __) => const PremiumScreen()),
+        GoRoute(
+          path: '/gyms/:gymId',
+          builder: (_, s) => GymDetailScreen(gymId: s.pathParameters['gymId']!),
+        ),
+        GoRoute(
+          path: '/trainers/:ptId',
+          builder: (_, s) => TrainerDetailScreen(ptId: s.pathParameters['ptId']!),
+          routes: [
+            GoRoute(
+              path: 'request',
+              builder: (_, s) => RequestPtScreen(ptId: s.pathParameters['ptId']!),
+            ),
+          ],
+        ),
+        GoRoute(
+          path: '/coaching/:id',
+          builder: (_, s) => CoachingDetailScreen(coachingId: s.pathParameters['id']!),
+          routes: [
+            GoRoute(path: 'propose', builder: (_, s) => ProposalEditorScreen(coachingId: s.pathParameters['id']!)),
+            GoRoute(path: 'counter', builder: (_, s) => CounterOfferScreen(coachingId: s.pathParameters['id']!)),
+            GoRoute(path: 'review', builder: (_, s) => ReviewScreen(coachingId: s.pathParameters['id']!)),
+          ],
+        ),
+        GoRoute(
+          path: '/chat/:chatId',
+          builder: (_, s) => ChatScreen(chatId: s.pathParameters['chatId']!),
+        ),
+        GoRoute(path: '/inbody/new', builder: (_, __) => const ScanCaptureScreen()),
+        GoRoute(
+          path: '/inbody/confirm',
+          redirect: (_, s) => s.extra is ScanDraft ? null : '/inbody/new',
+          builder: (_, s) => s.extra is ScanDraft
+              ? ScanConfirmScreen(draft: s.extra! as ScanDraft)
+              : const SizedBox.shrink(),
+        ),
+        GoRoute(path: '/inbody/progress', builder: (_, __) => const ProgressScreen()),
+        GoRoute(
+          path: '/scan/:memberId/:scanId',
+          builder: (_, s) => ScanResultScreen(
+            memberId: s.pathParameters['memberId']!,
+            scanId: s.pathParameters['scanId']!,
+          ),
+        ),
+        GoRoute(path: '/pt/edit', builder: (_, __) => const PtProfileEditorScreen()),
+        GoRoute(path: '/owner/gym', builder: (_, __) => const GymEditorScreen()),
+        GoRoute(path: '/admin', builder: (_, __) => const AdminScreen()),
+      ],
+      errorBuilder: (context, state) => Scaffold(
+        appBar: AppBar(title: const Text('Not found')),
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('No page at ${state.uri.path}'),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: () => context.go('/home'), child: const Text('Go home')),
+          ]),
+        ),
+      ),
+    );
+</file>
+
+<file path="lib/screens/inbody/scan_confirm_screen.dart">
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/constants.dart';
+import '../../core/live_data.dart';
+import '../../core/validators.dart';
+import '../../core/widgets/common.dart';
+import '../../models/scan.dart';
+import '../../providers/scan_history_provider.dart';
+import '../../providers/session_provider.dart';
+import '../../repositories/scan_repository.dart';
+import '../../repositories/user_repository.dart';
+import '../../services/api_service.dart';
+import '../../services/storage_service.dart';
+import 'share_scan.dart';
+
+/// InBody pipeline steps 4–6: the member corrects any misread values (range
+/// validated), then the backend explains them and the scan is saved privately.
+class ScanConfirmScreen extends StatefulWidget {
+  const ScanConfirmScreen({super.key, required this.draft});
+  final ScanDraft draft;
+
+  @override
+  State<ScanConfirmScreen> createState() => _ScanConfirmScreenState();
+}
+
+class _ScanConfirmScreenState extends State<ScanConfirmScreen> {
+  static const _required = {'weight', 'percentBodyFat', 'skeletalMuscleMass'};
+  final _form = GlobalKey<FormState>();
+  late final Map<String, TextEditingController> _ctrls = {
+    for (final m in kMetrics)
+      m.key: TextEditingController(text: widget.draft.values[m.key] == null ? '' : fmtNum(widget.draft.values[m.key]!)),
+  };
+  late DateTime _date = widget.draft.scanDate ?? DateTime.now();
+  String? _goal;
+  String? _stage;
+
+  @override
+  void dispose() {
+    for (final c in _ctrls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!_form.currentState!.validate()) {
+      showSnack(context, 'Please fix the highlighted values', error: true);
+      return;
+    }
+    final user = context.read<SessionProvider>().user!;
+    final api = context.read<ApiService>();
+    final storage = context.read<StorageService>();
+    final scans = context.read<ScanRepository>();
+    final users = context.read<UserRepository>();
+    final history = context.read<ScanHistoryProvider>();
+
+    final values = <String, double>{
+      for (final e in _ctrls.entries)
+        if (double.tryParse(e.value.text.trim()) != null) e.key: double.parse(e.value.text.trim()),
+    };
+    final goal = _goal ?? user.goal;
+
+    try {
+      setState(() => _stage = 'Writing your explanation…');
+      final ai = await api.explainInBody(values, goal);
+
+      setState(() => _stage = 'Saving your scan…');
+      final scanId = scans.newScanId(user.uid);
+      String? imageUrl;
+      try {
+        imageUrl = await storage.uploadImage('users/${user.uid}/scans/$scanId.jpg', File(widget.draft.imagePath));
+      } catch (_) {
+        imageUrl = null; // The analysis is still useful without the photo.
+      }
+      final scan = await scans.saveScan(
+        uid: user.uid,
+        scanId: scanId,
+        imageUrl: imageUrl,
+        values: values,
+        scanDate: _date,
+        goal: goal,
+        summary: ai.summary,
+        nextSteps: ai.nextSteps,
+      );
+      if (goal != user.goal) await users.updateProfile(user.uid, goal: goal);
+      history.add(scan);
+      if (!mounted) return;
+      final router = GoRouter.of(context);
+      router.go('/home?tab=inbody');
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        router.push('/scan/${user.uid}/$scanId');
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _stage = null);
+      if (e.needsPremium) {
+        showPremiumPrompt(context, e.message, () => context.push('/premium'));
+      } else {
+        showSnack(context, e.message, error: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _stage = null);
+        showSnack(context, friendlyError(e), error: true);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = context.watch<SessionProvider>().user!;
+    _goal ??= user.goal;
+    final busy = _stage != null;
+
+    return PopScope(
+      canPop: !busy,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Confirm your values')),
+        body: Form(
+          key: _form,
+          child: ListView(padding: const EdgeInsets.all(16), children: [
+            AppCard(
+              child: Row(children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.file(File(widget.draft.imagePath), width: 56, height: 72, fit: BoxFit.cover),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Text('Check each value against your sheet and fix anything the AI misread. '
+                      'Fields marked * are required.'),
+                ),
+              ]),
+            ),
+            const SizedBox(height: 16),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.event_outlined),
+              title: const Text('Scan date'),
+              subtitle: Text(DateFormat.yMMMd().format(_date)),
+              trailing: const Icon(Icons.edit_calendar_outlined),
+              onTap: busy
+                  ? null
+                  : () async {
+                      final d = await showDatePicker(
+                        context: context,
+                        initialDate: _date,
+                        firstDate: DateTime(2015),
+                        lastDate: DateTime.now(),
+                      );
+                      if (d != null) setState(() => _date = d);
+                    },
+            ),
+            DropdownButtonFormField<String>(
+              initialValue: _goal,
+              decoration: const InputDecoration(labelText: 'Your goal'),
+              items: [for (final e in AppConfig.goals.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+              onChanged: busy ? null : (v) => setState(() => _goal = v),
+            ),
+            const SizedBox(height: 16),
+            for (final m in kMetrics) ...[
+              TextFormField(
+                controller: _ctrls[m.key],
+                enabled: !busy,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(
+                  labelText: '${m.label}${_required.contains(m.key) ? ' *' : ''}',
+                  suffixText: m.unit,
+                  helperText: widget.draft.values[m.key] == null ? 'Not found on the sheet – enter it if available' : null,
+                ),
+                validator: (v) => Validators.number(
+                  v,
+                  min: m.min,
+                  max: m.max,
+                  optional: !_required.contains(m.key),
+                  field: m.label,
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            const Disclaimer(),
+            BusyButton(label: busy ? _stage! : 'Confirm & analyze', icon: Icons.auto_awesome, busy: busy, onPressed: _submit),
+            if (busy)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(_stage!, textAlign: TextAlign.center),
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+</file>
+
+<file path="lib/screens/owner/owner_dashboard_screen.dart">
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/live_data.dart';
+import '../../core/theme.dart';
+import '../../core/widgets/common.dart';
+import '../../models/gym.dart';
+import '../../models/pt_profile.dart';
+import '../../providers/session_provider.dart';
+import '../../repositories/gym_repository.dart';
+import '../../repositories/pt_repository.dart';
+import '../../services/api_service.dart';
+import '../gyms/gyms_screen.dart' show GymCard;
+
+class OwnerDashboardScreen extends StatelessWidget {
+  const OwnerDashboardScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    // final uid = context.select<SessionProvider, String>((s) => s.uid!);
+
+    final uid = context.select<SessionProvider, String?>((s) => s.uid);
+    if (uid == null) return const Scaffold(body: SizedBox.shrink());
+
+    return StreamProvider<LiveData<Gym?>>(
+      key: ValueKey(uid),
+      initialData: const LiveData.loading(),
+      create: (c) => c.read<GymRepository>().watchOwnerGym(uid).asLive(),
+      child: Scaffold(
+        appBar: AppBar(title: const Text('My gym'), actions: const [ProfileAction()]),
+        body: Consumer<LiveData<Gym?>>(builder: (context, live, _) {
+          if (live.error != null) return ErrorView(error: live.error);
+          if (live.loading) return const LoadingView();
+          final gym = live.data;
+          if (gym == null) {
+            return EmptyView(
+              icon: Icons.storefront_outlined,
+              title: 'List your gym on FitLink',
+              message: 'Add your tiers, prices, photos and facilities so nearby members can find you.',
+              action: FilledButton(onPressed: () => context.push('/owner/gym'), child: const Text('Create listing')),
+            );
+          }
+          return _Dashboard(gym: gym);
+        }),
+      ),
+    );
+  }
+}
+
+class _Dashboard extends StatefulWidget {
+  const _Dashboard({required this.gym});
+  final Gym gym;
+
+  @override
+  State<_Dashboard> createState() => _DashboardState();
+}
+
+class _DashboardState extends State<_Dashboard> {
+  late Stream<List<GymMember>> _members;
+  late Stream<List<Affiliation>> _affiliations;
+  bool _boosting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _members = context.read<GymRepository>().watchMembers(widget.gym.id);
+    _affiliations = context.read<PtRepository>().watchGymAffiliations(widget.gym.id);
+  }
+
+  Future<void> _boost(int days, int price) async {
+    final ok = await confirm(
+      context,
+      title: 'Sponsor for $days days',
+      message: '${egp(price)} – your gym appears at the top of the nearby list with a "Sponsored" label.\n\n'
+          'Payment is simulated in this prototype.',
+      ok: 'Pay & boost',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _boosting = true);
+    try {
+      await context.read<ApiService>().sponsorGym(widget.gym.id, days);
+      if (mounted) showSnack(context, 'Your listing is now sponsored 🚀');
+    } catch (e) {
+      if (mounted) showSnack(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _boosting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gym = widget.gym;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
+      if (!gym.verified)
+        const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: AppCard(
+            color: AppColors.limeSoft,
+            child: Row(children: [
+              Icon(Icons.hourglass_top, color: AppColors.ink),
+              SizedBox(width: 10),
+              Expanded(child: Text('Pending verification – members will see your gym once approved.', style: TextStyle(color: AppColors.ink))),
+            ]),
+          ),
+        ),
+      GymCard(gym: gym),
+      const SizedBox(height: 10),
+      OutlinedButton.icon(onPressed: () => context.push('/owner/gym'), icon: const Icon(Icons.edit_outlined), label: const Text('Edit listing')),
+      const SectionHeader('Overview'),
+      StreamBuilder<List<GymMember>>(
+        stream: _members,
+        builder: (context, snap) {
+          final members = snap.data ?? const <GymMember>[];
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(child: StatTile(label: 'Members', value: snap.hasData ? '${members.length}' : '–')),
+              const SizedBox(width: 8),
+              Expanded(child: StatTile(label: 'Tiers', value: '${gym.tiers.length}')),
+              const SizedBox(width: 8),
+              Expanded(child: StatTile(label: 'Photos', value: '${gym.photos.length}')),
+            ]),
+            if (members.isNotEmpty) ...[
+              const SectionHeader('Recent members'),
+              for (final m in members.take(5))
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: UserAvatar(initials: initialsOf(m.name), radius: 18),
+                  title: Text(m.name),
+                  subtitle: Text(m.tier),
+                  trailing: m.joinedAt == null ? null : Text(DateFormat.MMMd().format(m.joinedAt!), style: TextStyle(color: muted)),
+                ),
+            ],
+          ]);
+        },
+      ),
+      const SectionHeader('Sponsored placement'),
+      gym.isSponsoredNow
+          ? DarkCard(
+              child: Text(
+                'Sponsored${gym.sponsoredUntil == null ? '' : ' until ${DateFormat.yMMMd().format(gym.sponsoredUntil!)}'}. '
+                'Your gym is shown first in the nearby list.',
+                style: const TextStyle(color: Colors.white),
+              ),
+            )
+          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('Appear at the top of the nearby list with a featured banner.', style: TextStyle(color: muted)),
+              const SizedBox(height: 10),
+              if (_boosting) const LinearProgressIndicator(),
+              Row(children: [
+                Expanded(child: OutlinedButton(onPressed: _boosting || !gym.verified ? null : () => _boost(7, 500), child: const Text('7 days · EGP 500'))),
+                const SizedBox(width: 10),
+                Expanded(child: FilledButton(onPressed: _boosting || !gym.verified ? null : () => _boost(30, 1500), child: const Text('30 days · EGP 1,500'))),
+              ]),
+            ]),
+      const SectionHeader('Trainer affiliation requests'),
+      StreamBuilder<List<Affiliation>>(
+        stream: _affiliations,
+        builder: (context, snap) {
+          if (snap.hasError) return Text(friendlyError(snap.error));
+          final list = snap.data ?? const <Affiliation>[];
+          if (list.isEmpty) return Text('No requests yet.', style: TextStyle(color: muted));
+          final repo = context.read<PtRepository>();
+          return Column(children: [
+            for (final a in list)
+              AppCard(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(children: [
+                  UserAvatar(initials: initialsOf(a.ptName), radius: 18),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => context.push('/trainers/${a.ptId}'),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(a.ptName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        Text(a.status, style: TextStyle(fontSize: 12, color: muted)),
+                      ]),
+                    ),
+                  ),
+                  if (a.status == 'pending') ...[
+                    IconButton(
+                      tooltip: 'Reject',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => repo.setAffiliationStatus(a.id, 'rejected'),
+                    ),
+                    IconButton.filled(
+                      tooltip: 'Approve',
+                      icon: const Icon(Icons.check),
+                      onPressed: () => repo.setAffiliationStatus(a.id, 'approved'),
+                    ),
+                  ] else if (a.status == 'approved')
+                    TextButton(onPressed: () => repo.setAffiliationStatus(a.id, 'rejected'), child: const Text('Remove')),
+                ]),
+              ),
+          ]);
+        },
+      ),
+    ]);
+  }
+}
 </file>
 
 </files>
