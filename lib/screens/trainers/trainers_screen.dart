@@ -52,81 +52,91 @@ class _TrainersViewState extends State<_TrainersView> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Trainers'), actions: const [ProfileAction()]),
-      body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          child: TextField(
-            controller: _search,
-            onChanged: f.setQuery,
-            decoration: const InputDecoration(hintText: 'Search by name or specialty', prefixIcon: Icon(Icons.search)),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SegmentedButton<TrainerScope>(
-            showSelectedIcon: false,
-            segments: [
-              const ButtonSegment(value: TrainerScope.all, label: Text('All')),
-              ButtonSegment(value: TrainerScope.myGym, label: const Text('My gym'), enabled: user.gymId != null),
-              const ButtonSegment(value: TrainerScope.online, label: Text('Online')),
-            ],
-            selected: {f.scope},
-            onSelectionChanged: (s) => f.setScope(s.first),
-          ),
-        ),
-        SizedBox(
-          height: 48,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            children: [
-              FilterChip(
-                label: const Text('4★ and up'),
-                selected: f.minRating >= 4,
-                onSelected: (v) => f.setMinRating(v ? 4 : 0),
+      body: user.isMember && user.gymId == null
+          ? EmptyView(
+              icon: Icons.storefront_outlined,
+              title: 'Join a gym first',
+              message: 'Subscribe to a gym to browse and hire trainers who work there.',
+              action: FilledButton(
+                onPressed: () => context.go('/home?tab=gyms'),
+                child: const Text('Browse gyms'),
               ),
-              const SizedBox(width: 8),
-              FilterChip(
-                label: const Text('Under EGP 1,000'),
-                selected: f.maxPrice == 1000,
-                onSelected: (v) => f.setMaxPrice(v ? 1000 : null),
-              ),
-              for (final s in AppConfig.specialties.take(5)) ...[
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: Text(s),
-                  selected: f.specialty == s,
-                  onSelected: (v) => f.setSpecialty(v ? s : null),
+            )
+          : Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: TextField(
+                  controller: _search,
+                  onChanged: f.setQuery,
+                  decoration: const InputDecoration(hintText: 'Search by name or specialty', prefixIcon: Icon(Icons.search)),
                 ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: LiveView<List<PtProfile>>(
-            live: live,
-            builder: (pts) {
-              final list = f.apply(pts.where((p) => p.id != user.uid).toList(), myGymIds);
-              if (list.isEmpty) {
-                return EmptyView(
-                  icon: Icons.person_search_outlined,
-                  title: 'No trainers found',
-                  message: f.scope == TrainerScope.myGym
-                      ? 'No trainers are affiliated with your gym yet. Try "Online".'
-                      : 'Try changing your filters.',
-                );
-              }
-              return ListView.separated(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                itemCount: list.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 10),
-                itemBuilder: (_, i) => TrainerCard(pt: list[i], atMyGym: myGymIds.contains(list[i].id)),
-              );
-            },
-          ),
-        ),
-      ]),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: SegmentedButton<TrainerScope>(
+                  showSelectedIcon: false,
+                  segments: [
+                    const ButtonSegment(value: TrainerScope.all, label: Text('All')),
+                    ButtonSegment(value: TrainerScope.myGym, label: const Text('My gym'), enabled: user.gymId != null),
+                    const ButtonSegment(value: TrainerScope.online, label: Text('Online')),
+                  ],
+                  selected: {f.scope},
+                  onSelectionChanged: (s) => f.setScope(s.first),
+                ),
+              ),
+              SizedBox(
+                height: 48,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  children: [
+                    FilterChip(
+                      label: const Text('4★ and up'),
+                      selected: f.minRating >= 4,
+                      onSelected: (v) => f.setMinRating(v ? 4 : 0),
+                    ),
+                    const SizedBox(width: 8),
+                    FilterChip(
+                      label: const Text('Under EGP 1,000'),
+                      selected: f.maxPrice == 1000,
+                      onSelected: (v) => f.setMaxPrice(v ? 1000 : null),
+                    ),
+                    for (final s in AppConfig.specialties.take(5)) ...[
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: Text(s),
+                        selected: f.specialty == s,
+                        onSelected: (v) => f.setSpecialty(v ? s : null),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: LiveView<List<PtProfile>>(
+                  live: live,
+                  builder: (pts) {
+                    final list = f.apply(pts.where((p) => p.id != user.uid).toList(), myGymIds);
+                    if (list.isEmpty) {
+                      return EmptyView(
+                        icon: Icons.person_search_outlined,
+                        title: 'No trainers found',
+                        message: f.scope == TrainerScope.myGym
+                            ? 'No trainers are affiliated with your gym yet. Try "Online".'
+                            : 'Try changing your filters.',
+                      );
+                    }
+                    return ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                      itemCount: list.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (_, i) => TrainerCard(pt: list[i], atMyGym: myGymIds.contains(list[i].id)),
+                    );
+                  },
+                ),
+              ),
+            ]),
     );
   }
 }

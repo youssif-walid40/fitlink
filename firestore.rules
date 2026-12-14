@@ -118,6 +118,8 @@ service cloud.firestore {
     match /coachings/{coachingId} {
       allow read: if signedIn() && uid() in resource.data.participants;
       allow create: if signedIn() && role() == 'member'
+        && profile().gymId != null
+        && get(/databases/$(database)/documents/affiliations/$(request.resource.data.ptId + '_' + profile().gymId)).data.status == 'approved'
         && request.resource.data.memberId == uid()
         && request.resource.data.participants == [uid(), request.resource.data.ptId]
         && request.resource.data.status == 'requested'

@@ -19,6 +19,7 @@ class TrainerDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final gymId = context.select<SessionProvider, String?>((s) => s.user?.gymId);
     return MultiProvider(
       providers: [
         StreamProvider<LiveData<PtProfile?>>(
@@ -28,6 +29,12 @@ class TrainerDetailScreen extends StatelessWidget {
         StreamProvider<LiveData<List<Review>>>(
           initialData: const LiveData.loading(),
           create: (c) => c.read<PtRepository>().watchReviews(ptId).asLive(),
+        ),
+        StreamProvider<Set<String>>(
+          key: ValueKey(gymId),
+          initialData: const {},
+          create: (c) => gymId == null ? Stream.value(const <String>{}) : c.read<PtRepository>().watchApprovedPtIds(gymId),
+          catchError: (_, __) => const {},
         ),
       ],
       child: Consumer<LiveData<PtProfile?>>(builder: (context, live, _) {
@@ -78,6 +85,8 @@ class _TrainerViewState extends State<_TrainerView> {
   @override
   Widget build(BuildContext context) {
     final me = context.watch<SessionProvider>().user!;
+    final myGymIds = context.watch<Set<String>>();
+    final canBook = myGymIds.contains(pt.id);
     final coachings = context.watch<LiveData<List<Coaching>>>().data ?? const <Coaching>[];
     final open = coachings.where((c) => c.ptId == pt.id && c.memberId == me.uid && c.status.isOpen).firstOrNull;
     final reviews = context.watch<LiveData<List<Review>>>();
@@ -182,9 +191,11 @@ class _TrainerViewState extends State<_TrainerView> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: FilledButton(
-                      onPressed: () => open != null
-                          ? context.push('/coaching/${open.id}')
-                          : context.push('/trainers/${pt.id}/request'),
+                      onPressed: !canBook && open == null
+                          ? () => showSnack(context, 'You can only book trainers who work at your subscribed gym.', error: true)
+                          : () => open != null
+                              ? context.push('/coaching/${open.id}')
+                              : context.push('/trainers/${pt.id}/request'),
                       child: Text(open != null ? 'View request' : 'Book a plan'),
                     ),
                   ),

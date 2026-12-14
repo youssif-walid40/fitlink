@@ -40,7 +40,10 @@ class TrainerFilterProvider extends ChangeNotifier {
   List<PtProfile> apply(List<PtProfile> pts, Set<String> myGymPtIds) {
     final q = query.trim().toLowerCase();
     final list = pts.where((p) {
-      if (scope == TrainerScope.myGym && !(myGymPtIds.contains(p.id) && p.offersInGym)) return false;
+      // Only allow trainers approved at the member's subscribed gym
+      if (!myGymPtIds.contains(p.id)) return false;
+      
+      if (scope == TrainerScope.myGym && !p.offersInGym) return false;
       if (scope == TrainerScope.online && !p.offersOnline) return false;
       if (maxPrice != null && p.monthlyPrice > maxPrice!) return false;
       if (p.rating < minRating) return false;
