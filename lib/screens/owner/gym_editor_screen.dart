@@ -19,10 +19,19 @@ class _TierDraft {
   final TextEditingController price;
   final TextEditingController perks;
   String period;
+  List<String> errors = [];
   _TierDraft({String name = '', int? price, List<String> perks = const [], this.period = 'month'})
       : name = TextEditingController(text: name),
         price = TextEditingController(text: price == null ? '' : '$price'),
         perks = TextEditingController(text: perks.join(', '));
+  
+  bool validate() {
+    errors = [
+      if (Validators.required(name.text, 'Tier name') case final e?) e,
+      if (Validators.number(price.text, min: 50, max: 100000, field: 'Price') case final e?) e,
+    ];
+    return errors.isEmpty;
+  }
 
   GymTier toTier() => GymTier(
         name: name.text.trim(),
@@ -118,7 +127,14 @@ class _GymEditorScreenState extends State<GymEditorScreen> {
   }
 
   Future<void> _save() async {
-    if (!_form.currentState!.validate()) return;
+    var tiersValid = true;
+    for (final t in _tiers) {
+      if (!t.validate()) tiersValid = false;
+    }
+    final formValid = _form.currentState!.validate();
+    setState(() {}); // refresh bottom error messages
+    if (!formValid || !tiersValid) return;
+
     if (_tiers.isEmpty) {
       showSnack(context, 'Add at least one membership tier', error: true);
       return;
@@ -224,7 +240,10 @@ class _GymEditorScreenState extends State<GymEditorScreen> {
                   Expanded(
                     child: TextFormField(
                       controller: _tiers[i].name,
-                      decoration: const InputDecoration(labelText: 'Tier name'),
+                      decoration: const InputDecoration(
+                        labelText: 'Tier name',
+                        errorStyle: TextStyle(fontSize: 0, height: 0),
+                      ),
                       validator: (v) => Validators.required(v, 'Tier name'),
                     ),
                   ),
@@ -236,7 +255,11 @@ class _GymEditorScreenState extends State<GymEditorScreen> {
                     child: TextFormField(
                       controller: _tiers[i].price,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Price', prefixText: 'EGP '),
+                      decoration: const InputDecoration(
+                        labelText: 'Price', 
+                        prefixText: 'EGP ',
+                        errorStyle: TextStyle(fontSize: 0, height: 0),
+                        ),
                       validator: (v) => Validators.number(v, min: 50, max: 100000, field: 'Price'),
                     ),
                   ),
@@ -256,6 +279,27 @@ class _GymEditorScreenState extends State<GymEditorScreen> {
                 ]),
                 const SizedBox(height: 8),
                 TextFormField(controller: _tiers[i].perks, decoration: const InputDecoration(labelText: 'Perks (comma separated)')),
+                if (_tiers[i].errors.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.error.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final err in _tiers[i].errors)
+                          Text(
+                            '• $err',
+                            style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ]),
             ),
             const SizedBox(height: 10),
