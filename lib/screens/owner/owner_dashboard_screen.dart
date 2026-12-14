@@ -19,8 +19,13 @@ class OwnerDashboardScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final uid = context.select<SessionProvider, String>((s) => s.uid!);
+    // final uid = context.select<SessionProvider, String>((s) => s.uid!);
+
+    final uid = context.select<SessionProvider, String?>((s) => s.uid);
+    if (uid == null) return const Scaffold(body: SizedBox.shrink());
+
     return StreamProvider<LiveData<Gym?>>(
+      key: ValueKey(uid),
       initialData: const LiveData.loading(),
       create: (c) => c.read<GymRepository>().watchOwnerGym(uid).asLive(),
       child: Scaffold(
