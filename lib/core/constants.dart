@@ -6,7 +6,7 @@ class AppConfig {
   /// Override at build time:  flutter run --dart-define=BACKEND_URL=https://api.example.com
   /// 10.0.2.2 is the Android emulator's alias for your computer's localhost.
   static const backendUrl =
-      String.fromEnvironment('BACKEND_URL', defaultValue: 'http://10.0.2.2:8080');
+      String.fromEnvironment('BACKEND_URL', defaultValue: 'http://192.168.1.11:8080');
 
   /// Images are stored by the backend and saved in Firestore as relative paths
   /// ("/files/..."). This turns them into full URLs for the current device.
