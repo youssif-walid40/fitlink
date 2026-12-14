@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../core/live_data.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
 import '../../models/app_user.dart';
 import '../../models/gym.dart';
 import '../../models/pt_profile.dart';
@@ -175,13 +176,12 @@ class _GymDetail extends StatelessWidget {
   }
 
   Future<void> _join(BuildContext context, AppUser user, GymTier tier) async {
-    final ok = await confirm(
+    final paid = await showPaymentCheckout(
       context,
-      title: 'Join ${gym.name}',
-      message: '${tier.name} – ${egp(tier.price)} per ${tier.period}.\n\nPayment is simulated in this prototype.',
-      ok: 'Pay & join',
+      title: '${gym.name} · ${tier.name} (${tier.period})',
+      price: tier.price,
     );
-    if (!ok || !context.mounted) return;
+    if (!paid || !context.mounted) return;
     try {
       await context.read<UserRepository>().joinGym(user, gym, tier);
       if (context.mounted) showSnack(context, 'Welcome to ${gym.name}! 🎉');

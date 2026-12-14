@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/live_data.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
 import '../../models/gym.dart';
 import '../../models/pt_profile.dart';
 import '../../providers/session_provider.dart';
@@ -70,14 +71,12 @@ class _DashboardState extends State<_Dashboard> {
   }
 
   Future<void> _boost(int days, int price) async {
-    final ok = await confirm(
+    final paid = await showPaymentCheckout(
       context,
-      title: 'Sponsor for $days days',
-      message: '${egp(price)} – your gym appears at the top of the nearby list with a "Sponsored" label.\n\n'
-          'Payment is simulated in this prototype.',
-      ok: 'Pay & boost',
+      title: 'Sponsor ${widget.gym.name} ($days days)',
+      price: price,
     );
-    if (!ok || !mounted) return;
+    if (!paid || !mounted) return;
     setState(() => _boosting = true);
     try {
       await context.read<ApiService>().sponsorGym(widget.gym.id, days);

@@ -9,6 +9,7 @@ import '../../core/constants.dart';
 import '../../core/live_data.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
 import '../../models/chat.dart';
 import '../../models/coaching.dart';
 import '../../providers/session_provider.dart';
@@ -328,6 +329,14 @@ class _ProposalBubble extends StatelessWidget {
               Expanded(
                 child: FilledButton(
                   onPressed: () async {
+                    if (proposal.price > 0) {
+                      final paid = await showPaymentCheckout(
+                        context,
+                        title: '${proposal.title} (${proposal.durationWeeks} weeks)',
+                        price: proposal.price,
+                      );
+                      if (!paid || !context.mounted) return;
+                    }
                     try {
                       await context.read<CoachingRepository>().acceptProposal(coachingId, user);
                       if (context.mounted) {

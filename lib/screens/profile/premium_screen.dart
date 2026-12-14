@@ -6,6 +6,7 @@ import '../../core/constants.dart';
 import '../../core/live_data.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
 import '../../providers/session_provider.dart';
 import '../../services/api_service.dart';
 
@@ -24,13 +25,12 @@ class _PremiumScreenState extends State<PremiumScreen> {
 
   Future<void> _buy() async {
     final plan = AppConfig.premiumPlans[_plan]!;
-    final paid = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => _FakeCheckout(label: plan.label, price: plan.price),
+    final paid = await showPaymentCheckout(
+      context,
+      title: '${plan.label} plan',
+      price: plan.price,
     );
-    if (paid != true || !mounted) return;
+    if (!paid || !mounted) return;
     setState(() => _busy = true);
     try {
       await context.read<ApiService>().activatePremium(_plan);

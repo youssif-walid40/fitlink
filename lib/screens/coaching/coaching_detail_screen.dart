@@ -7,6 +7,7 @@ import '../../core/constants.dart';
 import '../../core/live_data.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/common.dart';
+import '../../core/widgets/payment_sheet.dart';
 import '../../logic/coaching_flow.dart';
 import '../../models/app_user.dart';
 import '../../models/coaching.dart';
@@ -214,9 +215,24 @@ class _CoachingViewState extends State<_CoachingView> {
             child: const Text('Cancel request'),
           ));
         case CoachingStatus.proposed:
-          add(OutlinedButton(onPressed: () => context.push('/coaching/${c.id}/counter'), child: const Text('Counter')));
+          add(OutlinedButton(
+            onPressed: () => context.push('/coaching/${c.id}/counter'),
+            child: const Text('Counter'),
+          ));
           add(FilledButton(
-            onPressed: () => _run(() => repo.acceptProposal(c.id, me), 'Plan accepted – let\'s go! 💪'),
+            onPressed: () async {
+              final p = c.proposal;
+              if (p == null) return;
+              if (p.price > 0) {
+                final paid = await showPaymentCheckout(
+                  context,
+                  title: '${p.title} (${p.durationWeeks} weeks)',
+                  price: p.price,
+                );
+                if (!paid || !mounted) return;
+              }
+              await _run(() => repo.acceptProposal(c.id, me), 'Plan accepted – let\'s go! 💪');
+            },
             child: const Text('Accept'),
           ));
         case CoachingStatus.active:
